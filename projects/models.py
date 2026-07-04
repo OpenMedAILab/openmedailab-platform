@@ -74,6 +74,8 @@ class Project(models.Model):
     theme = models.ForeignKey(Theme, on_delete=models.SET_NULL, null=True, blank=True, related_name="projects")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="uploaded_projects")
     stage = models.CharField(max_length=32, choices=ProjectStage.choices, default=ProjectStage.DRAFT)
+    started_at = models.DateField(null=True, blank=True)
+    delivery_due_date = models.DateField(null=True, blank=True)
     source_payload = models.JSONField(default=dict, blank=True)
     is_public = models.BooleanField(default=False)
     imported_at = models.DateTimeField(null=True, blank=True)

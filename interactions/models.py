@@ -152,7 +152,7 @@ class ProjectClaimIntent(models.Model):
                 fields=["project", "claim_type"],
                 condition=models.Q(
                     claim_type__in=[ClaimType.LEADER, ClaimType.PAPER_FIRST_UNIT],
-                    status__in=[InteractionStatus.PENDING, InteractionStatus.APPROVED],
+                    status=InteractionStatus.APPROVED,
                 ),
                 name="unique_active_review_claim_slot",
             ),

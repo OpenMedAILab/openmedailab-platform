@@ -2380,10 +2380,6 @@ const App = {
       if (!project?.id) return;
       if (!ensureLogin()) return;
       const unitName = String(state.forms.paperClaim.claimed_unit_name || "").trim();
-      if (!unitName) {
-        state.forms.paperClaim.error = "请填写拟认领的论文第一单位。";
-        return;
-      }
       state.submittingPaperClaimProjectIds = addUniqueId(state.submittingPaperClaimProjectIds, project.id);
       state.paperClaimModal.submitting = true;
       try {
@@ -2391,7 +2387,7 @@ const App = {
         const claim = await api.claim(project.id, {
           claim_type: "paper_first_unit",
           claimed_unit_name: unitName,
-          message: message || `申请认领论文第一单位：${unitName}`
+          message: message || (unitName ? `申请认领论文第一单位：${unitName}` : "申请认领论文第一单位")
         });
         markProjectPaperClaimed(project, claim);
         invalidateProjectStatusCard(project.id);
@@ -4492,11 +4488,42 @@ const App = {
 
     function reviewContextLine(row) {
       if (!row) return "";
-      const uid = row.user?.uid || "未知用户";
+      const applicant = adminApplicantName(row);
+      const email = adminApplicantEmail(row);
+      const organization = adminApplicantOrganization(row);
+      const rank = adminApplicationRankText(row);
+      const time = adminApplicationTimeText(row);
+      const timestamp = adminApplicationTimestampText(row);
       const subtype = row.subtype_label || row.type_label || "申请";
       const status = row.status_label || claimStatusLabel(row.status);
       const review = row.review_comment ? ` · ${row.review_comment}` : "";
-      return `${uid} · ${subtype} · ${status}${review}`;
+      return [rank, time, timestamp, applicant, email, organization, subtype, status].filter(Boolean).join(" · ") + review;
+    }
+
+    function adminApplicantName(item) {
+      return item?.user?.display_name || item?.user?.username || "未命名用户";
+    }
+
+    function adminApplicantEmail(item) {
+      return item?.user?.email || "邮箱未填写";
+    }
+
+    function adminApplicantOrganization(item) {
+      return String(item?.user?.organization || "").trim();
+    }
+
+    function adminApplicationRankText(item) {
+      const rank = Number(item?.application_rank || 0);
+      return rank > 0 ? `第 ${rank} 位申请` : "";
+    }
+
+    function adminApplicationTimeText(item) {
+      return formatAuditTime(item?.created_at);
+    }
+
+    function adminApplicationTimestampText(item) {
+      const timestamp = Number(item?.created_at_timestamp || 0);
+      return timestamp > 0 ? `时间戳：${timestamp}` : "";
     }
 
     async function loadReviewContext(item) {
@@ -4531,7 +4558,7 @@ const App = {
     function reviewModalDescription() {
       const item = state.admin.reviewModal.item;
       if (!item) return "";
-      return `${item.user?.uid || "未知用户"} · ${topicCode(item.project)} · ${item.project?.title || "未命名课题"}`;
+      return [adminApplicantName(item), adminApplicantEmail(item), adminApplicantOrganization(item), topicCode(item.project), item.project?.title || "未命名课题"].filter(Boolean).join(" · ");
     }
 
     function reviewPresetReasons() {
@@ -5926,6 +5953,11 @@ const App = {
       reviewInteraction,
       adminInteractionSummary,
       adminSponsorGroupSummary,
+      adminApplicantName,
+      adminApplicantEmail,
+      adminApplicantOrganization,
+      adminApplicationRankText,
+      adminApplicationTimeText,
       reviewModalTitle,
       reviewModalDescription,
       reviewContextSummary,
@@ -5985,6 +6017,8 @@ const App = {
       projectStartupLabel,
       projectStartupText,
       projectStartupReady,
+      projectIsActive,
+      projectDeliveryText,
       projectDocuments,
       primaryProjectDocument,
       projectPdfHref,
@@ -6207,7 +6241,7 @@ const App = {
                 :key="project.id"
                 :data-project-id="project.id"
                 data-testid="project-card"
-                :class="['project-card project-list-card project-catalog-card', { 'project-card--self-related': hasSelfRelation(project) }]"
+                :class="['project-card project-list-card project-catalog-card', { 'project-card--self-related': hasSelfRelation(project), 'project-card--active': projectIsActive(project) }]"
               >
                 <span class="project-card-hover-strip" data-testid="project-status-strip" aria-hidden="true"></span>
                 <span v-if="primarySelfRelationLabel(project)" class="self-relation-corner" data-testid="relation-corner-ribbon">{{ primarySelfRelationLabel(project) }}</span>
@@ -6315,6 +6349,9 @@ const App = {
                   </div>
                   <div class="project-status-row project-startup-status" :class="{ ready: projectStartupReady(project) }">
                     <strong>启动</strong><span>{{ projectStartupText(project) }}</span>
+                  </div>
+                  <div v-if="projectIsActive(project)" class="project-status-row project-delivery-status">
+                    <strong>交付</strong><span>{{ projectDeliveryText(project) }}</span>
                   </div>
                 </div>
                 <div class="project-card-footer">
@@ -6478,6 +6515,7 @@ const App = {
                     <span>{{ state.projectProgress.project.stage_label }}</span>
                     <span>{{ projectFundingLabel(state.projectProgress.project) }}</span>
                     <span>{{ projectStartupLabel(state.projectProgress.project) }}</span>
+                    <span v-if="projectIsActive(state.projectProgress.project)">交付日期 {{ projectDeliveryText(state.projectProgress.project) }}</span>
                   </div>
                   <h2>课题进展</h2>
                   <p>{{ state.projectProgress.progressText || '暂无公开进度说明。' }}</p>
@@ -6574,6 +6612,7 @@ const App = {
                     <span>{{ state.projectProgress.project.stage_label }}</span>
                     <span>{{ projectFundingLabel(state.projectProgress.project) }}</span>
                     <span>{{ projectStartupLabel(state.projectProgress.project) }}</span>
+                    <span v-if="projectIsActive(state.projectProgress.project)">交付日期 {{ projectDeliveryText(state.projectProgress.project) }}</span>
                   </div>
                   <h2>课题协作讨论</h2>
                   <p>围绕需求、数据、分工、联系方式和推进事项持续沟通。</p>
@@ -6938,7 +6977,7 @@ const App = {
                 v-for="project in favoriteProjects"
                 :key="project.id"
                 :data-project-id="project.id"
-                class="project-card project-list-card"
+                :class="['project-card project-list-card', { 'project-card--active': projectIsActive(project) }]"
               >
                 <span class="project-card-hover-strip" aria-hidden="true"></span>
                 <div class="project-list-main">
@@ -7010,6 +7049,9 @@ const App = {
                   </div>
                   <div class="project-status-row project-startup-status" :class="{ ready: projectStartupReady(project) }">
                     <strong>启动</strong><span>{{ projectStartupText(project) }}</span>
+                  </div>
+                  <div v-if="projectIsActive(project)" class="project-status-row project-delivery-status">
+                    <strong>交付</strong><span>{{ projectDeliveryText(project) }}</span>
                   </div>
                 </div>
                 <div class="project-card-footer">
@@ -7137,18 +7179,19 @@ const App = {
                         <option value="rejected">已拒绝</option>
                         <option value="withdrawn">已撤回</option>
                       </select>
-                      <input v-model="state.admin.interactionFilters.q" type="search" placeholder="搜索课题、用户或 UID" @keyup.enter="loadAdminInteractions({ reset: true })" />
+                      <input v-model="state.admin.interactionFilters.q" type="search" placeholder="搜索课题、用户名、邮箱或机构" @keyup.enter="loadAdminInteractions({ reset: true })" />
                       <button class="ghost-button" type="button" @click="loadAdminInteractions({ reset: true })">查询</button>
                     </div>
                     <div class="admin-table interaction-table">
                       <div class="admin-table-head">
-                        <span>申请</span><span>用户 UID</span><span>类型</span><span>状态</span><span>操作</span>
+                        <span>申请</span><span>申请人</span><span>类型</span><span>申请时间 / 排名</span><span>状态</span><span>操作</span>
                       </div>
                       <div class="admin-table-row" v-for="item in adminInteractionRows" :key="item.key || item.type + '-' + item.id" :class="{ 'sponsor-intent-group': item.isSponsorGroup }" :data-testid="item.isSponsorGroup ? 'admin-sponsor-group' : null">
                         <template v-if="item.isSponsorGroup">
                           <span><strong>{{ item.project.title }}</strong><small>{{ adminSponsorGroupSummary(item) }}</small></span>
-                          <span>{{ item.user.uid }}</span>
+                          <span class="admin-applicant-cell"><strong>{{ adminApplicantName(item) }}</strong><small>{{ adminApplicantEmail(item) }}</small><small v-if="adminApplicantOrganization(item)">{{ adminApplicantOrganization(item) }}</small></span>
                           <span>资助意向 · {{ item.items.length }} 项</span>
+                          <span><strong>{{ adminApplicationTimeText(item.items[0]) }}</strong><small>{{ item.items.length }} 项资助</small></span>
                           <span>{{ item.status_label }}</span>
                           <span class="sponsor-intent-items">
                             <span v-for="child in item.items" :key="child.id" class="sponsor-intent-item">
@@ -7163,8 +7206,9 @@ const App = {
                         </template>
                         <template v-else>
                           <span><strong>{{ item.project.title }}</strong><small>{{ adminInteractionSummary(item) }}</small></span>
-                          <span>{{ item.user.uid }}</span>
+                          <span class="admin-applicant-cell"><strong>{{ adminApplicantName(item) }}</strong><small>{{ adminApplicantEmail(item) }}</small><small v-if="adminApplicantOrganization(item)">{{ adminApplicantOrganization(item) }}</small></span>
                           <span>{{ item.type_label }} · {{ item.subtype_label }}</span>
+                          <span><strong>{{ adminApplicationTimeText(item) }}</strong><small>{{ adminApplicationRankText(item) || '无排名' }}</small></span>
                           <span>{{ item.status_label }}</span>
                           <span class="button-row">
                             <template v-if="canReviewInteraction(item)">
@@ -8049,15 +8093,15 @@ const App = {
             <form class="stacked-form" @submit.prevent="submitPaperClaimModal">
               <p v-if="state.forms.paperClaim.previous_review_comment" class="form-note warning-note">上次审核意见：{{ state.forms.paperClaim.previous_review_comment }}</p>
               <label>
-                <span>拟认领第一单位</span>
-                <input v-model="state.forms.paperClaim.claimed_unit_name" type="text" maxlength="100" aria-required="true" placeholder="中山大学附属第一医院" />
+                <span>拟认领第一单位（可选）</span>
+                <input v-model="state.forms.paperClaim.claimed_unit_name" type="text" maxlength="100" placeholder="留空则使用个人资料单位" />
               </label>
               <label>
                 <span>申请说明</span>
                 <textarea v-model="state.forms.paperClaim.message" rows="3" maxlength="500" placeholder="可补充第一单位认领依据、已有资源或协作承诺"></textarea>
               </label>
               <p v-if="state.forms.paperClaim.error" class="form-error">{{ state.forms.paperClaim.error }}</p>
-              <p class="form-note">请填写论文第一单位的完整机构名称，提交后由管理员审核，审核意见会返回给你。待审核不代表已获得第一单位资格；最终署名仍按项目结束时的贡献和平台规则确认。</p>
+              <p class="form-note">提交后由管理员审核，留空时系统会使用个人资料中的单位；资料单位为空时展示为未填写。待审核不代表已获得第一单位资格；最终署名仍按项目结束时的贡献和平台规则确认。</p>
               <div class="modal-actions">
                 <button class="ghost-button" type="button" @click="closePaperClaimModal">取消</button>
                 <button class="primary-button" type="submit" :disabled="state.paperClaimModal.submitting">
@@ -9017,11 +9061,31 @@ function projectStartupLabel(project) {
 }
 
 function projectStartupText(project) {
+  if (projectStageValue(project) === "active") return "项目已启动，进入交付推进阶段";
   if (projectStartupReady(project)) return "最低团队已满足，并已获资助，具备管理员推进判断条件";
   const missing = [];
   if (!projectTeamReady(project)) missing.push("成员未达最低要求");
   if (!projectFundingReady(project)) missing.push("待资助");
   return `待启动：${missing.join("，")}`;
+}
+
+function projectIsActive(project) {
+  return projectStageValue(project) === "active";
+}
+
+function formatProjectDate(value) {
+  if (!value) return "";
+  const date = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleDateString("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric"
+  });
+}
+
+function projectDeliveryText(project) {
+  return project?.delivery_due_date ? formatProjectDate(project.delivery_due_date) : "待管理员确认";
 }
 
 function projectDocuments(project) {

@@ -835,6 +835,17 @@ textarea:focus {
   padding-top: 108px;
 }
 
+.project-card--active {
+  border-left: 5px solid #0f8f7f;
+  background: linear-gradient(90deg, #eefaf7 0, #ffffff 18%);
+}
+
+.project-card--active .project-card-hover-strip {
+  height: 6px;
+  background: linear-gradient(90deg, #0f8f7f, #22a6b3);
+  opacity: 1;
+}
+
 .project-list-card {
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -1119,8 +1130,9 @@ textarea:focus {
 }
 
 .project-stage-chip.stage-active {
-  background: #eaf1ff;
-  color: #1d4ed8;
+  border: 1px solid rgba(15, 143, 127, 0.28);
+  background: #dff8f1;
+  color: #08766f;
 }
 
 .project-stage-chip.stage-paused {
@@ -1190,6 +1202,11 @@ textarea:focus {
 .project-startup-status.ready > span {
   color: #08766f;
   font-weight: 800;
+}
+
+.project-delivery-status > span {
+  color: #075e57;
+  font-weight: 900;
 }
 
 .project-expanded-detail {
@@ -2670,6 +2687,17 @@ html:not(.material-symbols-ready) .project-interaction-actions button {
 .theme-admin-table .admin-table-row {
   grid-template-columns: minmax(240px, 1.35fr) minmax(220px, 1fr) minmax(80px, 0.35fr) minmax(220px, auto);
   min-width: 760px;
+}
+
+.interaction-table .admin-table-head,
+.interaction-table .admin-table-row {
+  grid-template-columns: minmax(220px, 1.3fr) minmax(180px, 0.9fr) minmax(120px, 0.7fr) minmax(140px, 0.65fr) minmax(90px, 0.45fr) minmax(170px, auto);
+  min-width: 980px;
+}
+
+.admin-applicant-cell strong,
+.admin-applicant-cell small {
+  overflow-wrap: anywhere;
 }
 
 .admin-select-cell {
@@ -4636,7 +4664,9 @@ code {
   .project-admin-table .admin-table-head,
   .project-admin-table .admin-table-row,
   .theme-admin-table .admin-table-head,
-  .theme-admin-table .admin-table-row {
+  .theme-admin-table .admin-table-row,
+  .interaction-table .admin-table-head,
+  .interaction-table .admin-table-row {
     grid-template-columns: 1fr;
     min-width: 0;
   }
@@ -4656,6 +4686,11 @@ code {
 	  .admin-table {
 	    overflow: visible;
 	  }
+
+  .interaction-table .button-row,
+  .sponsor-intent-item .button-row {
+    flex-wrap: wrap;
+  }
 
 	  .application-card .my-task-actions,
 	  .my-task-card .my-task-actions {

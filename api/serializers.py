@@ -162,6 +162,8 @@ def project_summary_payload(project):
         "created_by": uid_only_user_payload(project.created_by) if getattr(project, "created_by_id", None) else None,
         "stage": project.stage,
         "stage_label": project.get_stage_display(),
+        "started_at": project.started_at,
+        "delivery_due_date": project.delivery_due_date,
         "tags": [tag_payload(tag) for tag in project.tags.all()],
         "is_public": project.is_public,
         "team_status": project.team_status,
