@@ -1,8 +1,10 @@
 import re
+from datetime import date
 
 from django.db import IntegrityError, transaction
 from django.db.models import Max, Q
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 
 from .models import ImportLog, Project, ProjectStage, ProjectTag, Tag, Theme
@@ -133,6 +135,10 @@ def normalize_project_item(item, source_label="api-json", allow_create_theme=Tru
     title = item.get("title") or (str(topic_id) if topic_id else "")
     if not title:
         raise ValueError("title is required")
+    source_payload = dict(item)
+    for field in ["started_at", "delivery_due_date"]:
+        if isinstance(source_payload.get(field), date):
+            source_payload[field] = source_payload[field].isoformat()
     return {
         "topic_id": topic_id,
         "defaults": {
@@ -147,7 +153,9 @@ def normalize_project_item(item, source_label="api-json", allow_create_theme=Tru
             "target_venue": item.get("target_venue", ""),
             "theme": theme_from_item(item, allow_create_theme=allow_create_theme),
             "stage": normalize_stage(item.get("stage")),
-            "source_payload": {"source": source_label, "payload": item},
+            "started_at": normalize_date(item.get("started_at")),
+            "delivery_due_date": normalize_date(item.get("delivery_due_date")),
+            "source_payload": {"source": source_label, "payload": source_payload},
             "is_public": item.get("is_public", False),
             "imported_at": timezone.now(),
         },
@@ -214,6 +222,17 @@ def normalize_stage(stage):
     if stage in ProjectStage.values:
         return stage
     return STAGE_MAP.get(stage, ProjectStage.DRAFT)
+
+
+def normalize_date(value):
+    if value in (None, ""):
+        return None
+    if isinstance(value, date):
+        return value
+    parsed = parse_date(str(value).strip())
+    if parsed is None:
+        raise ValueError("date fields must use YYYY-MM-DD format")
+    return parsed
 
 
 def normalize_topic_id(value):

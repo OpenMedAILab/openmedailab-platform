@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import calendar
 import re
 import time
 import zipfile
@@ -20,7 +21,7 @@ from django.http import Http404, HttpResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 from django.utils.text import slugify
 from ninja import NinjaAPI, Schema
 from ninja.errors import HttpError, ValidationError
@@ -32,6 +33,7 @@ from accounts.models import (
     PLATFORM_ADMIN_UID,
     PUBLIC_ROLE_CHOICES,
     RoleType,
+    STUDENT_TEAM_ROLE_TYPES,
     UserProfile,
     is_platform_admin_user,
     normalize_public_role,
@@ -120,7 +122,8 @@ REVIEWABLE_INTERACTION_STATUSES = {InteractionStatus.APPROVED, InteractionStatus
 REVIEW_REQUIRED_CLAIM_TYPES = {ClaimType.LEADER, ClaimType.PAPER_FIRST_UNIT}
 REVIEWABLE_CONTRIBUTION_STATUSES = {ContributionStatus.APPROVED, ContributionStatus.REJECTED}
 ACTIVE_VIEWER_INTERACTION_STATUSES = {InteractionStatus.APPROVED, InteractionStatus.PENDING}
-ACTIVE_CLAIM_SLOT_STATUSES = {InteractionStatus.APPROVED, InteractionStatus.PENDING}
+ACTIVE_CLAIM_SLOT_STATUSES = {InteractionStatus.APPROVED}
+REVIEW_CLAIM_SLOT_STATUSES = {InteractionStatus.APPROVED, InteractionStatus.PENDING}
 CLAIM_AVAILABILITY_TYPES = (ClaimType.LEADER, ClaimType.PAPER_FIRST_UNIT)
 PROJECT_PARTICIPATION_CREDIT_COST = 50
 PROJECT_COMPLETION_CREDIT_RETURN = 100
@@ -170,7 +173,8 @@ class RegisterRequest(Schema):
     username: str
     email: Optional[str] = ""
     display_name: Optional[str] = ""
-    role_type: str = "undergrad_or_below"
+    role_type: Optional[str] = ""
+    contact_wechat: Optional[str] = ""
     password1: str
     password2: str
 
@@ -250,6 +254,8 @@ class ProjectWriteRequest(Schema):
     project_progress: Optional[str] = ""
     target_venue: Optional[str] = ""
     stage: Optional[str] = None
+    started_at: Optional[Any] = None
+    delivery_due_date: Optional[Any] = None
     tags: Optional[list[str]] = None
     is_public: Optional[bool] = None
 
@@ -790,7 +796,14 @@ def project_list(
         projects = projects.filter(Q(tags__slug=tag) | Q(tags__name=tag))
     if stage:
         projects = projects.filter(stage=stage)
-    projects = projects.annotate(default_engagement_count=F("score_count") + F("follow_count"))
+    projects = projects.annotate(
+        default_engagement_count=F("score_count") + F("follow_count"),
+        active_rank=Case(
+            When(stage=ProjectStage.ACTIVE, then=Value(0)),
+            default=Value(1),
+            output_field=IntegerField(),
+        ),
+    )
     sort_map = {
         "recommended": ("-default_engagement_count", "-score_count", "-follow_count", "topic_id", "id"),
         "follows": ("-follow_count", "-interest_count", "topic_id"),
@@ -803,9 +816,9 @@ def project_list(
     sort_fields = sort_map[sort]
     if sort == "recommended" and getattr(request.user, "is_authenticated", False):
         projects = with_self_relation_rank(projects, request.user)
-        projects = projects.order_by("self_relation_rank", *sort_fields)
+        projects = projects.order_by("self_relation_rank", "active_rank", *sort_fields)
     else:
-        projects = projects.order_by(*sort_fields)
+        projects = projects.order_by("active_rank", *sort_fields)
 
     page_size = max(1, min(page_size, 100))
     paginator = Paginator(projects, page_size)
@@ -989,6 +1002,8 @@ def user_project_create(request, payload: ProjectWriteRequest):
     data = payload.model_dump(exclude_unset=True, exclude_none=True)
     normalize_project_identity_alias(data)
     data.pop("is_public", None)
+    data.pop("started_at", None)
+    data.pop("delivery_due_date", None)
     error = validate_user_project_payload(data, creating=True)
     if error:
         audit(
@@ -1061,6 +1076,8 @@ def user_project_update(request, project_id: int, payload: ProjectWriteRequest):
     patch_data = payload.model_dump(exclude_unset=True, exclude_none=True)
     normalize_project_identity_alias(patch_data)
     patch_data.pop("is_public", None)
+    patch_data.pop("started_at", None)
+    patch_data.pop("delivery_due_date", None)
     if "topic_id" in patch_data and patch_data["topic_id"] != project.topic_id:
         audit(
             request.user,
@@ -1186,7 +1203,14 @@ def me_project_list(request, page: int = 1, page_size: int = 20):
             .select_related("theme", "created_by", "created_by__profile")
             .prefetch_related("tags", "documents")
         )
-        .order_by("-created_at", "topic_id")
+        .annotate(
+            active_rank=Case(
+                When(stage=ProjectStage.ACTIVE, then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            )
+        )
+        .order_by("active_rank", "-created_at", "topic_id")
     )
     quota_unlimited = user_can_bypass_project_upload_quota(request.user)
     used_today = user_project_uploads_today(request.user)
@@ -1338,14 +1362,21 @@ def admin_interaction_list(
         if theme:
             query = query.filter(Q(project__theme__slug=theme) | Q(project__theme__name=theme))
         if user:
-            query = query.filter(Q(user__username__icontains=user) | Q(user__profile__uid__icontains=user) | Q(user__email__icontains=user))
+            query = query.filter(
+                Q(user__username__icontains=user)
+                | Q(user__profile__uid__icontains=user)
+                | Q(user__email__icontains=user)
+                | Q(user__profile__organization__icontains=user)
+            )
         if q:
             query = query.filter(
                 related_project_search_q(q)
                 | Q(user__username__icontains=q)
                 | Q(user__profile__uid__icontains=q)
+                | Q(user__email__icontains=q)
+                | Q(user__profile__organization__icontains=q)
             )
-        rows.extend(interaction_payload(kind, item) for item in ordered_review_interactions(query))
+        rows.extend(admin_interaction_payload(kind, item) for item in ordered_review_interactions(query))
 
     def interaction_list_sort_key(item):
         status_rank = 0 if item.get("status") == InteractionStatus.PENDING else 1
@@ -1394,78 +1425,126 @@ def admin_interaction_update_status(request, type: str, interaction_id: int, pay
             interaction_id,
             fail("审核状态不合法。", status=422, code="validation_error"),
         )
-    with transaction.atomic():
-        item = get_interaction_or_404(type, interaction_id)
-        item = item.__class__.objects.select_for_update().select_related("user", "user__profile", "project", "project__theme").get(pk=item.pk)
-        if type == "claim" and item.claim_type not in REVIEW_REQUIRED_CLAIM_TYPES:
-            return audit_failed_response(
-                request.user,
-                "interaction.review",
-                item.__class__.__name__,
-                item.pk,
-                fail("该认领类型不需要管理员审核。", status=422, code="invalid_interaction_type"),
-            )
-        project = Project.objects.select_for_update().get(pk=item.project_id)
-        before = interaction_payload(type, item)
-        if item.status != InteractionStatus.PENDING:
-            return audit_failed_response(
-                request.user,
-                "interaction.review",
-                item.__class__.__name__,
-                item.pk,
-                fail("只有待处理申请可以审核。", status=422, code="interaction_not_pending"),
-                before=before,
-            )
-        if payload.status == InteractionStatus.REJECTED and not review_note:
-            return audit_failed_response(
-                request.user,
-                "interaction.review",
-                item.__class__.__name__,
-                item.pk,
-                fail(
-                    "拒绝申请时必须填写审核意见。",
-                    status=422,
-                    code="review_note_required",
-                    errors={"review_note": ["拒绝申请时必须填写审核意见。"]},
-                ),
-                before=before,
-            )
-        if type == "claim" and payload.status == InteractionStatus.APPROVED and item.claim_type in REVIEW_REQUIRED_CLAIM_TYPES:
-            active_claims = active_claim_slot_queryset(project, item.claim_type).select_for_update().exclude(pk=item.pk)
-            if active_claims.count() > 1:
-                return audit_failed_response(
+
+    try:
+        def review_interaction():
+            with transaction.atomic():
+                item = get_interaction_or_404(type, interaction_id)
+                item = item.__class__.objects.select_for_update().select_related("user", "user__profile", "project", "project__theme").get(pk=item.pk)
+                if type == "claim" and item.claim_type not in REVIEW_REQUIRED_CLAIM_TYPES:
+                    return audit_failed_response(
+                        request.user,
+                        "interaction.review",
+                        item.__class__.__name__,
+                        item.pk,
+                        fail("该认领类型不需要管理员审核。", status=422, code="invalid_interaction_type"),
+                    )
+                project = Project.objects.select_for_update().get(pk=item.project_id)
+                before = interaction_payload(type, item)
+                if item.status != InteractionStatus.PENDING:
+                    return audit_failed_response(
+                        request.user,
+                        "interaction.review",
+                        item.__class__.__name__,
+                        item.pk,
+                        fail("只有待处理申请可以审核。", status=422, code="interaction_not_pending"),
+                        before=before,
+                    )
+                if type == "claim" and payload.status == InteractionStatus.APPROVED and item.claim_type in REVIEW_REQUIRED_CLAIM_TYPES:
+                    active_claims = active_claim_slot_queryset(project, item.claim_type).select_for_update().exclude(pk=item.pk)
+                    if active_claims.count() > 1:
+                        return audit_failed_response(
+                            request.user,
+                            "interaction.review",
+                            item.__class__.__name__,
+                            item.pk,
+                            fail("该课题认领数据存在冲突，请联系管理员处理。", status=422, code="claim_data_conflict"),
+                            before=before,
+                        )
+                    if active_claims.exists():
+                        return audit_failed_response(
+                            request.user,
+                            "interaction.review",
+                            item.__class__.__name__,
+                            item.pk,
+                            fail("该认领席位已有审核通过者，不能再通过其他申请。", status=409, code="claim_slot_occupied"),
+                            before=before,
+                        )
+                previous_project_stage = project.stage
+                reviewed_at = timezone.now()
+                item.status = payload.status
+                update_fields = ["status", "updated_at"]
+                if type in {"claim", "sponsor"}:
+                    item.review_comment = review_note
+                    item.reviewed_by = request.user
+                    item.reviewed_at = reviewed_at
+                    update_fields.extend(["review_comment", "reviewed_by", "reviewed_at"])
+                item.save(update_fields=update_fields)
+
+                auto_rejected = []
+                if type == "claim" and item.status == InteractionStatus.APPROVED:
+                    other_pending = list(
+                        ProjectClaimIntent.objects.select_for_update()
+                        .select_related("user", "user__profile", "project", "project__theme", "reviewed_by", "reviewed_by__profile")
+                        .filter(project=project, claim_type=item.claim_type, status=InteractionStatus.PENDING)
+                        .exclude(pk=item.pk)
+                        .order_by("created_at", "pk")
+                    )
+                    for other in other_pending:
+                        other_before = interaction_payload("claim", other)
+                        other.status = InteractionStatus.REJECTED
+                        other.review_comment = "已有候选人通过"
+                        other.reviewed_by = request.user
+                        other.reviewed_at = reviewed_at
+                        other.save(update_fields=["status", "review_comment", "reviewed_by", "reviewed_at", "updated_at"])
+                        other_after = interaction_payload("claim", other)
+                        auto_rejected.append(other_after)
+                        audit(
+                            request.user,
+                            "interaction.review",
+                            other.__class__.__name__,
+                            other.pk,
+                            before=other_before,
+                            after={**other_after, "review_note": other.review_comment, "auto_rejected_by_approved_claim_id": item.pk},
+                        )
+                    maybe_advance_project_stage_after_interaction(project, request.user)
+
+                item.project.refresh_from_db()
+                after = admin_interaction_payload(type, item)
+                audit(
                     request.user,
                     "interaction.review",
                     item.__class__.__name__,
                     item.pk,
-                    fail("该课题认领数据存在冲突，请联系管理员处理。", status=422, code="claim_data_conflict"),
                     before=before,
+                    after={
+                        **after,
+                        "review_note": review_note,
+                        "previous_project_stage": previous_project_stage,
+                        "auto_rejected_ids": [entry["id"] for entry in auto_rejected],
+                    },
                 )
-            if active_claims.exists():
-                audit(request.user, "interaction.review", item.__class__.__name__, item.pk, status="failed", error_code="claim_slot_occupied", error_message="该认领席位已被占用，暂不能通过重复认领。")
-                return fail("该认领席位已被占用，暂不能通过重复认领。", status=409, code="claim_slot_occupied")
-        previous_project_stage = project.stage
-        item.status = payload.status
-        update_fields = ["status", "updated_at"]
-        if type in {"claim", "sponsor"}:
-            item.review_comment = review_note
-            item.reviewed_by = request.user
-            item.reviewed_at = timezone.now()
-            update_fields.extend(["review_comment", "reviewed_by", "reviewed_at"])
-        item.save(update_fields=update_fields)
-        if type == "claim" and item.status == InteractionStatus.APPROVED:
-            maybe_advance_project_stage_after_interaction(project, request.user)
-        item.project.refresh_from_db()
-        after = interaction_payload(type, item)
-        audit(
+            return ok(after)
+
+        return run_with_database_lock_retry(review_interaction)
+    except IntegrityError:
+        return audit_failed_response(
             request.user,
             "interaction.review",
-            item.__class__.__name__,
-            item.pk,
-            before=before,
-            after={**after, "review_note": review_note, "previous_project_stage": previous_project_stage},
+            interaction_model(type).__name__,
+            interaction_id,
+            fail("该认领席位已有审核通过者，不能再通过其他申请。", status=409, code="claim_slot_occupied"),
         )
-    return ok(after)
+    except OperationalError as exc:
+        if not is_database_lock_error(exc):
+            raise
+        return audit_failed_response(
+            request.user,
+            "interaction.review",
+            interaction_model(type).__name__,
+            interaction_id,
+            fail("数据库繁忙，请稍后重试。", status=409, code="database_busy"),
+        )
 
 
 @api.patch("/me/interactions/{type}/{interaction_id}/withdraw/", response={200: Envelope, 401: ErrorEnvelope, 404: ErrorEnvelope, 422: ErrorEnvelope}, tags=["Me"])
@@ -1480,7 +1559,7 @@ def me_interaction_withdraw(request, type: str, interaction_id: int, payload: In
         )
         before = interaction_payload(type, item)
         if type == "claim" and getattr(item, "claim_type", "") in REVIEW_REQUIRED_CLAIM_TYPES:
-            if item.status == InteractionStatus.PENDING:
+            if item.status == InteractionStatus.PENDING and item.claim_type != ClaimType.PAPER_FIRST_UNIT:
                 audit(
                     request.user,
                     "interaction.withdraw",
@@ -1492,7 +1571,10 @@ def me_interaction_withdraw(request, type: str, interaction_id: int, payload: In
                     error_message="认领正在审批中，审批通过后才可撤回。",
                 )
                 return fail("认领正在审批中，审批通过后才可撤回。", status=422, code="claim_pending_cannot_withdraw")
-            if item.status != InteractionStatus.APPROVED:
+            withdrawable_claim_statuses = {InteractionStatus.APPROVED}
+            if item.claim_type == ClaimType.PAPER_FIRST_UNIT:
+                withdrawable_claim_statuses.add(InteractionStatus.PENDING)
+            if item.status not in withdrawable_claim_statuses:
                 audit(
                     request.user,
                     "interaction.withdraw",
@@ -2347,7 +2429,13 @@ def admin_project_list(
     if topic_id:
         normalized_topic_id = normalize_project_topic_id(topic_id)
         projects = projects.filter(topic_id=normalized_topic_id) if normalized_topic_id else projects.none()
-    projects = projects.order_by("topic_id")
+    projects = projects.annotate(
+        active_rank=Case(
+            When(stage=ProjectStage.ACTIVE, then=Value(0)),
+            default=Value(1),
+            output_field=IntegerField(),
+        )
+    ).order_by("active_rank", "topic_id")
     page_size = max(1, min(page_size, 100))
     paginator = Paginator(projects, page_size)
     page_obj = paginator.get_page(page)
@@ -2414,6 +2502,8 @@ def admin_project_import_json(request, payload: ProjectBulkImportRequest):
             for index, data in validated_projects:
                 current_index = index
                 project, created = upsert_project_with_instance(data, source_label="api-admin-json-import", allow_create_theme=True, created_by=request.user)
+                if project.stage == ProjectStage.ACTIVE:
+                    ensure_project_active_dates(project)
                 project = Project.objects.select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents").get(pk=project.pk)
                 if created:
                     created_count += 1
@@ -2541,6 +2631,7 @@ def admin_project_bulk_action(request, payload: ProjectBulkActionRequest):
                     if project.stage != ProjectStage.ACTIVE
                 ]
                 for project in Project.objects.select_for_update().filter(id__in=active_project_ids).order_by("topic_id"):
+                    ensure_project_active_dates(project)
                     charged_entries.extend(charge_project_participation_credits_once(project, request.user))
             if update_fields.get("stage") == ProjectStage.ARCHIVED:
                 completed_project_ids = [
@@ -2644,7 +2735,6 @@ def admin_project_update(request, project_id: int, payload: ProjectWriteRequest)
         if not is_database_lock_error(exc):
             raise
         return fail("Project update conflict, please retry.", status=409, code="database_busy")
-    previous_stage = project.stage
     patch_data = payload.model_dump(exclude_unset=True, exclude_none=True)
     normalize_project_identity_alias(patch_data)
     if "topic_id" in patch_data and patch_data["topic_id"] != project.topic_id:
@@ -2688,10 +2778,12 @@ def admin_project_update(request, project_id: int, payload: ProjectWriteRequest)
                     .prefetch_related("tags", "documents")
                     .get(pk=project.pk)
                 )
+                locked_previous_stage = locked_project.stage
                 updated_project = update_project(locked_project, data, source_label="api-admin", allow_create_theme=False)
-                if previous_stage != ProjectStage.ACTIVE and updated_project.stage == ProjectStage.ACTIVE:
+                if locked_previous_stage != ProjectStage.ACTIVE and updated_project.stage == ProjectStage.ACTIVE:
+                    ensure_project_active_dates(updated_project)
                     charged_entries[:] = charge_project_participation_credits_once(updated_project, request.user)
-                if previous_stage == ProjectStage.ACTIVE and updated_project.stage == ProjectStage.ARCHIVED:
+                if locked_previous_stage == ProjectStage.ACTIVE and updated_project.stage == ProjectStage.ARCHIVED:
                     returned_entries[:] = grant_project_completion_credits_once(updated_project, request.user)
                 refreshed_project = (
                     Project.objects.select_related("theme", "created_by", "created_by__profile")
@@ -2699,7 +2791,7 @@ def admin_project_update(request, project_id: int, payload: ProjectWriteRequest)
                     .get(pk=updated_project.pk)
                 )
                 after_payload = project_detail_payload(refreshed_project)
-                audit(request.user, "project.update", "Project", refreshed_project.id, before=before, after=after_payload)
+                audit(request.user, "project.update", "Project", refreshed_project.id, before=before, after={**after_payload, "previous_stage": locked_previous_stage})
                 for entry in charged_entries:
                     audit(request.user, "credit.project_participation_cost", "CreditLedger", entry.pk, after=credit_ledger_payload(entry))
                 for entry in returned_entries:
@@ -3113,33 +3205,10 @@ def claim_project(request, project_id: int, payload: ClaimRequest):
     message = (form.cleaned_data.get("message") or "").strip()
     if claim_type == ClaimType.PAPER_FIRST_UNIT:
         if not claimed_unit_name:
-            return audit_failed_response(
-                request.user,
-                "interaction.submit_claim",
-                "Project",
-                project.id,
-                fail(
-                "请填写拟认领的论文第一单位。",
-                status=422,
-                code="paper_first_unit_required",
-                errors={"claimed_unit_name": ["请填写拟认领的论文第一单位。"]},
-                ),
-            )
-        if len(claimed_unit_name) < 2:
-            return audit_failed_response(
-                request.user,
-                "interaction.submit_claim",
-                "Project",
-                project.id,
-                fail(
-                "拟认领的论文第一单位至少需要2个字符。",
-                status=422,
-                code="validation_error",
-                errors={"claimed_unit_name": ["拟认领的论文第一单位至少需要2个字符。"]},
-                ),
-            )
+            profile = getattr(request.user, "profile", None)
+            claimed_unit_name = (getattr(profile, "organization", "") or "").strip()
         if not message:
-            message = f"申请认领论文第一单位：{claimed_unit_name}"
+            message = f"申请认领论文第一单位：{claimed_unit_name}" if claimed_unit_name else "申请认领论文第一单位"
     else:
         claimed_unit_name = ""
     try:
@@ -3172,8 +3241,8 @@ def claim_project(request, project_id: int, payload: ClaimRequest):
                         fail("参与课题需要50积分，当前积分不足。", status=422, code="insufficient_credits"),
                     )
                 if requires_review:
-                    active_claims = active_claim_slot_queryset(locked_project, claim_type).select_for_update()
-                    if active_claims.filter(user=request.user).exists():
+                    review_claims = review_claim_slot_queryset(locked_project, claim_type).select_for_update()
+                    if review_claims.filter(user=request.user).exists():
                         return audit_failed_response(
                             request.user,
                             "interaction.submit_claim",
@@ -3181,6 +3250,7 @@ def claim_project(request, project_id: int, payload: ClaimRequest):
                             locked_project.id,
                             fail("你已提交该认领，不能重复提交。", status=422, code="claim_already_active"),
                         )
+                    active_claims = active_claim_slot_queryset(locked_project, claim_type).select_for_update()
                     active_count = active_claims.count()
                     if active_count > 1:
                         return audit_failed_response(
@@ -3220,8 +3290,16 @@ def claim_project(request, project_id: int, payload: ClaimRequest):
 
         return run_with_database_lock_retry(submit_claim)
     except (IntegrityError, OperationalError) as exc:
-        if isinstance(exc, OperationalError) and not is_database_lock_error(exc):
-            raise
+        if isinstance(exc, OperationalError):
+            if not is_database_lock_error(exc):
+                raise
+            return audit_failed_response(
+                request.user,
+                "interaction.submit_claim",
+                "Project",
+                project.id,
+                fail("数据库繁忙，请稍后重试。", status=409, code="database_busy"),
+            )
         return audit_failed_response(
             request.user,
             "interaction.submit_claim",
@@ -3493,6 +3571,8 @@ def build_content_backup_manifest():
                 "target_venue": project.target_venue,
                 "theme_slug": project.theme.slug if project.theme else "",
                 "stage": project.stage,
+                "started_at": project.started_at.isoformat() if project.started_at else "",
+                "delivery_due_date": project.delivery_due_date.isoformat() if project.delivery_due_date else "",
                 "source_payload": json_safe(project.source_payload or {}),
                 "is_public": project.is_public,
                 "tag_slugs": [tag.slug for tag in project.tags.all()],
@@ -3658,12 +3738,16 @@ def restore_backup_projects(items):
                 "target_venue": item.get("target_venue") or "",
                 "theme": theme,
                 "stage": item.get("stage") if item.get("stage") in ProjectStage.values else ProjectStage.DRAFT,
+                "started_at": backup_date(item.get("started_at"), "课题 started_at 不合法。"),
+                "delivery_due_date": backup_date(item.get("delivery_due_date"), "课题 delivery_due_date 不合法。"),
                 "source_payload": item.get("source_payload") if isinstance(item.get("source_payload"), dict) else {},
                 "is_public": bool(item.get("is_public", False)),
             },
         )
         tags = [Tag.objects.filter(slug=str(slug or "").strip()).first() for slug in item.get("tag_slugs", [])]
         project.tags.set([tag for tag in tags if tag])
+        if project.stage == ProjectStage.ACTIVE:
+            ensure_project_active_dates(project)
         count += 1
     return count
 
@@ -3827,6 +3911,15 @@ def backup_datetime(value):
         return None
     if timezone.is_naive(parsed):
         return timezone.make_aware(parsed, timezone.get_current_timezone())
+    return parsed
+
+
+def backup_date(value, message):
+    if value in (None, ""):
+        return None
+    parsed = parse_date(str(value).strip())
+    if not parsed:
+        raise ValueError(message)
     return parsed
 
 
@@ -4129,8 +4222,9 @@ def status_uid_groups_for_project(project, authenticated):
     for claim in claim_rows:
         key = f"claim-{claim.claim_type}-{claim.status}"
         label = f"{claim.get_claim_type_display()}（{claim.get_status_display()}）"
-        if claim.claim_type == ClaimType.PAPER_FIRST_UNIT and claim.claimed_unit_name:
-            label = f"{claim.get_claim_type_display()}：{claim.claimed_unit_name}（{claim.get_status_display()}）"
+        if claim.claim_type == ClaimType.PAPER_FIRST_UNIT:
+            unit_label = claim.claimed_unit_name or "未填写"
+            label = f"{claim.get_claim_type_display()}：{unit_label}（{claim.get_status_display()}）"
         add_uid(
             "claim",
             key,
@@ -4359,8 +4453,10 @@ def interaction_payload(kind, item):
         subtype = item.claim_type
         subtype_label = item.get_claim_type_display()
         message = item.message
+        claimed_unit_name = getattr(item, "claimed_unit_name", "") or ""
         detail = {
-            "claimed_unit_name": getattr(item, "claimed_unit_name", ""),
+            "claimed_unit_name": claimed_unit_name,
+            "claimed_unit_name_display": claimed_unit_name or "未填写",
             "review_comment": getattr(item, "review_comment", ""),
             "reviewed_by": uid_only_user_payload(item.reviewed_by) if getattr(item, "reviewed_by_id", None) else None,
             "reviewed_at": getattr(item, "reviewed_at", None),
@@ -4396,6 +4492,44 @@ def interaction_payload(kind, item):
         "created_at": item.created_at,
         "updated_at": item.updated_at,
     }
+
+
+def admin_interaction_user_payload(user):
+    profile = getattr(user, "profile", None)
+    return {
+        "uid": getattr(profile, "uid", None),
+        "username": getattr(user, "username", "") or "",
+        "email": getattr(user, "email", "") or "",
+        "organization": getattr(profile, "organization", "") or "",
+        "display_name": collaboration_display_name(user) or getattr(user, "username", "") or "",
+    }
+
+
+def claim_application_rank(item):
+    if not getattr(item, "project_id", None) or not getattr(item, "claim_type", None):
+        return None
+    return (
+        ProjectClaimIntent.objects.filter(project_id=item.project_id, claim_type=item.claim_type)
+        .filter(Q(created_at__lt=item.created_at) | Q(created_at=item.created_at, pk__lte=item.pk))
+        .count()
+    )
+
+
+def admin_interaction_payload(kind, item):
+    payload = interaction_payload(kind, item)
+    payload["user"] = admin_interaction_user_payload(item.user)
+    if kind == "claim":
+        same_slot = ProjectClaimIntent.objects.filter(project_id=item.project_id, claim_type=item.claim_type)
+        payload.update(
+            {
+                "application_rank": claim_application_rank(item),
+                "created_at_timestamp": item.created_at.timestamp() if item.created_at else None,
+                "same_slot_pending_count": same_slot.filter(status=InteractionStatus.PENDING).count(),
+                "same_slot_total_count": same_slot.count(),
+                "has_approved_same_slot": same_slot.filter(status=InteractionStatus.APPROVED).exclude(pk=item.pk).exists(),
+            }
+        )
+    return payload
 
 
 def user_from_uid(uid):
@@ -4499,6 +4633,14 @@ def active_claim_slot_queryset(project, claim_type):
     ).exclude(user__profile__uid=PLATFORM_ADMIN_UID)
 
 
+def review_claim_slot_queryset(project, claim_type):
+    return ProjectClaimIntent.objects.filter(
+        project=project,
+        claim_type=claim_type,
+        status__in=REVIEW_CLAIM_SLOT_STATUSES,
+    ).exclude(user__profile__uid=PLATFORM_ADMIN_UID)
+
+
 def claim_availability_for_type(user, project, claim_type):
     label = claim_type_label(claim_type)
     relation_label = claim_relation_label(claim_type)
@@ -4512,9 +4654,9 @@ def claim_availability_for_type(user, project, claim_type):
         }
     own_active = None
     if authenticated:
-        own_active = active_claim_slot_queryset(project, claim_type).filter(user=user).first()
+        own_active = review_claim_slot_queryset(project, claim_type).filter(user=user).first()
     if own_active:
-        if own_active.status == InteractionStatus.PENDING:
+        if own_active.status == InteractionStatus.PENDING and claim_type != ClaimType.PAPER_FIRST_UNIT:
             return {
                 "available": False,
                 "action": "pending",
@@ -4528,8 +4670,12 @@ def claim_availability_for_type(user, project, claim_type):
             "action": "withdraw",
             "own_status": own_active.status,
             "own_interaction_id": own_active.pk,
-            "reason_code": "own_approved",
-            "reason": f"你的{relation_label}已通过，可撤回{relation_label}。",
+            "reason_code": "own_pending" if own_active.status == InteractionStatus.PENDING else "own_approved",
+            "reason": (
+                f"你的{relation_label}正在管理员审批中，可撤回{relation_label}。"
+                if own_active.status == InteractionStatus.PENDING
+                else f"你的{relation_label}已通过，可撤回{relation_label}。"
+            ),
         }
     if not authenticated:
         return {
@@ -4632,7 +4778,7 @@ def interest_team_role_key(interest):
         role_type = RoleType.UNDERGRAD_OR_BELOW
     if role_type == RoleType.DOCTOR:
         return "doctor"
-    if role_type in {RoleType.UNDERGRAD_OR_BELOW, RoleType.MASTER_STUDENT, RoleType.PHD_STUDENT}:
+    if role_type in STUDENT_TEAM_ROLE_TYPES:
         return "student"
     if role_type == RoleType.PHD_OR_ABOVE:
         return "mentor"
@@ -4961,6 +5107,11 @@ def validate_admin_project_payload(data, creating, current_project=None, allow_c
     stage_labels = {label for _, label in ProjectStage.choices}
     if stage and stage not in ProjectStage.values and stage not in stage_labels:
         return fail("stage is invalid.", status=422, code="validation_error")
+    for field in ["started_at", "delivery_due_date"]:
+        try:
+            data[field] = normalize_project_date_value(data.get(field), field)
+        except ValueError as exc:
+            return fail(str(exc), status=422, code="validation_error", errors={field: [str(exc)]})
     return None
 
 
@@ -4990,6 +5141,38 @@ def normalize_project_stage_value(stage):
         if stage == label:
             return value
     return stage
+
+
+def add_calendar_months(value, months):
+    month_index = value.month - 1 + months
+    year = value.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def normalize_project_date_value(value, field_name):
+    if value in (None, ""):
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    parsed = parse_date(str(value).strip())
+    if parsed is None:
+        raise ValueError(f"{field_name} must use YYYY-MM-DD format.")
+    return parsed
+
+
+def ensure_project_active_dates(project, save=True):
+    changed = []
+    if not project.started_at:
+        project.started_at = timezone.localdate()
+        changed.append("started_at")
+    if not project.delivery_due_date and project.started_at:
+        project.delivery_due_date = add_calendar_months(project.started_at, 2)
+        changed.append("delivery_due_date")
+    if save and changed:
+        project.save(update_fields=[*changed, "updated_at"])
+    return changed
 
 
 def normalize_project_identity_alias(data):
@@ -5054,6 +5237,8 @@ def project_import_payload(project):
         "project_progress": project.project_progress,
         "target_venue": project.target_venue,
         "stage": project.stage,
+        "started_at": project.started_at,
+        "delivery_due_date": project.delivery_due_date,
         "tags": [tag.name for tag in project.tags.all()],
         "is_public": project.is_public,
     }
@@ -5381,6 +5566,7 @@ def audit_submitted_user_payload(data):
     return {
         "username": data.get("username", ""),
         "role_type": data.get("role_type", ""),
+        "has_contact_wechat": bool(str(data.get("contact_wechat", "") or "").strip()),
     }
 
 

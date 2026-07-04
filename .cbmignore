@@ -1,0 +1,14 @@
+.venv/
+artifacts/
+.cache/
+.codex/
+.agents/
+db.sqlite3
+db.sqlite3.backup*
+media/
+staticfiles/
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+frontend/e2e/.state/

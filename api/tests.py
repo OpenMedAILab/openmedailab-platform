@@ -5,7 +5,7 @@ import os
 import threading
 import tempfile
 import zipfile
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -18,7 +18,7 @@ from django.db import OperationalError, close_old_connections
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
-from accounts.models import PLATFORM_ADMIN_UID, RoleType
+from accounts.models import PLATFORM_ADMIN_UID, RoleType, is_platform_admin_user, normalize_public_role
 from credits.models import Contribution, ContributionStatus, CreditLedger
 from interactions.models import (
     ClaimType,
@@ -34,9 +34,33 @@ from projects.importing import create_project
 from projects.models import AuditLog, Project, ProjectDiscussion, ProjectDocument, ProjectProgressEntry, ProjectStage, ProjectTask, Tag, Theme, ThemeFile
 
 
+def complete_user_profile_for_test(user):
+    if is_platform_admin_user(user):
+        return
+    profile = getattr(user, "profile", None)
+    if not profile:
+        return
+    changed_fields = []
+    if not normalize_public_role(profile.role_type):
+        profile.role_type = RoleType.UNDERGRAD_OR_BELOW
+        changed_fields.append("role_type")
+    if not str(profile.contact_wechat or "").strip():
+        profile.contact_wechat = f"{user.username}-wechat"
+        changed_fields.append("contact_wechat")
+    if changed_fields:
+        profile.save(update_fields=[*changed_fields, "updated_at"])
+
+
+class ProfileCompleteClient(Client):
+    def force_login(self, user, backend=None):
+        if not getattr(user, "_allow_incomplete_profile_for_test", False):
+            complete_user_profile_for_test(user)
+        return super().force_login(user, backend=backend)
+
+
 class ApiTests(TestCase):
     def setUp(self):
-        self.client = Client()
+        self.client = ProfileCompleteClient()
         self.theme = Theme.objects.create(name="AntiVEGF", slug="antivegf")
         self.tag = Tag.objects.create(name="RAG", slug="rag")
         self.project = Project.objects.create(
@@ -289,6 +313,38 @@ class ApiTests(TestCase):
         user.profile.refresh_from_db()
         self.assertIsNone(user.profile.last_seen_at)
 
+    def test_profile_completion_required_only_for_core_write_actions(self):
+        user = User.objects.create_user(username="incompleteprofile", email="incomplete@example.com", password="StrongPass12345")
+        user.profile.role_type = RoleType.UNDERGRAD_OR_BELOW
+        user.profile.contact_wechat = ""
+        user.profile.save(update_fields=["role_type", "contact_wechat", "updated_at"])
+        user._allow_incomplete_profile_for_test = True
+        self.client.force_login(user)
+
+        me_response = self.client.get("/api/me/")
+        self.assertEqual(me_response.status_code, 200)
+        self.assertEqual(me_response.json()["data"]["profile"]["required_fields_missing"], ["contact_wechat"])
+
+        list_response = self.client.get("/api/projects/")
+        self.assertEqual(list_response.status_code, 200)
+        detail_response = self.client.get(f"/api/projects/{self.project.pk}/")
+        self.assertEqual(detail_response.status_code, 200)
+        dashboard_response = self.client.get("/api/me/dashboard/")
+        self.assertEqual(dashboard_response.status_code, 200)
+
+        blocked_response = self.post_json(f"/api/projects/{self.project.pk}/follow/", {})
+        self.assertEqual(blocked_response.status_code, 403)
+        self.assertEqual(blocked_response.json()["error"]["code"], "profile_completion_required")
+        self.assertIn("contact_wechat", blocked_response.json()["error"]["details"])
+
+        profile_response = self.patch_json("/api/me/profile/", {"contact_wechat": "incomplete-wechat"})
+        self.assertEqual(profile_response.status_code, 200)
+        user.profile.refresh_from_db()
+        self.assertEqual(user.profile.contact_wechat, "incomplete-wechat")
+
+        follow_response = self.post_json(f"/api/projects/{self.project.pk}/follow/", {})
+        self.assertEqual(follow_response.status_code, 200)
+
     def test_project_list_includes_persisted_viewer_state_for_authenticated_user(self):
         user = User.objects.create_user(username="viewerstate", email="viewerstate@example.com", password="StrongPass12345")
         ProjectFollow.objects.create(user=user, project=self.project)
@@ -349,6 +405,7 @@ class ApiTests(TestCase):
         doctor = make_user("viewerdoctor", RoleType.DOCTOR)
         student = make_user("viewerstudent", RoleType.MASTER_STUDENT)
         mentor = make_user("viewermentor", RoleType.PHD_OR_ABOVE)
+        engineer_student = make_user("viewerengineerstudent", RoleType.ENGINEER)
         leader_interest = make_user("viewerleaderinterest", RoleType.ENGINEER)
         leader_claim = make_user("viewerleaderclaim", RoleType.OTHER)
         paper_only = make_user("viewerpaperonly", RoleType.PHD_OR_ABOVE)
@@ -359,6 +416,7 @@ class ApiTests(TestCase):
         ProjectInterest.objects.create(user=doctor, project=self.project, role=ParticipationRole.DOCTOR, status=InteractionStatus.APPROVED)
         ProjectInterest.objects.create(user=student, project=self.project, role=ParticipationRole.OTHER, status=InteractionStatus.APPROVED)
         ProjectInterest.objects.create(user=mentor, project=self.project, role=ParticipationRole.TEACHER, status=InteractionStatus.PENDING)
+        ProjectInterest.objects.create(user=engineer_student, project=self.project, role=ParticipationRole.AI_ENGINEER, status=InteractionStatus.APPROVED)
         ProjectInterest.objects.create(user=leader_interest, project=self.project, role=ParticipationRole.LEADER, status=InteractionStatus.APPROVED)
         ProjectClaimIntent.objects.create(user=leader_claim, project=self.project, claim_type=ClaimType.LEADER, status=InteractionStatus.PENDING)
         ProjectClaimIntent.objects.create(
@@ -376,6 +434,7 @@ class ApiTests(TestCase):
             (doctor, {"doctor"}),
             (student, {"student"}),
             (mentor, {"mentor"}),
+            (engineer_student, {"student"}),
             (leader_interest, {"leader"}),
             (leader_claim, {"leader"}),
             (paper_only, set()),
@@ -559,6 +618,30 @@ class ApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["data"]["results"][0]["id"], high_like.id)
+
+    def test_project_list_pins_active_projects_before_pagination(self):
+        for index in range(5):
+            Project.objects.create(
+                topic_id=9800 + index,
+                title=f"普通公开课题 {index}",
+                summary="普通项目用于填充分页。",
+                theme=self.theme,
+                stage=ProjectStage.OPEN_RECRUITING,
+                is_public=True,
+            )
+        active = Project.objects.create(
+            topic_id=9900,
+            title="进行中置顶课题",
+            summary="进行中项目应在分页前置顶。",
+            theme=self.theme,
+            stage=ProjectStage.ACTIVE,
+            is_public=True,
+        )
+
+        response = self.client.get("/api/projects/?sort=project_id&page_size=1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["results"][0]["id"], active.id)
 
     def test_recruiting_and_follow_stage_rules(self):
         user = User.objects.create_user(username="stageuser", email="stageuser@example.com", password="StrongPass12345")
@@ -1075,7 +1158,7 @@ class ApiTests(TestCase):
 
     def test_protected_post_uses_csrf_envelope_when_enforced(self):
         user = User.objects.create_user(username="csrfuser", password="StrongPass12345")
-        secure_client = Client(enforce_csrf_checks=True)
+        secure_client = ProfileCompleteClient(enforce_csrf_checks=True)
         secure_client.force_login(user)
 
         response = secure_client.post(
@@ -1155,11 +1238,15 @@ class ApiTests(TestCase):
         self.assertEqual(project_detail_response.status_code, 200)
         self.assertEqual(project_detail_response.json()["data"]["topic_id"], 4)
 
-        project_update_response = self.patch_json(f"/api/admin/projects/{project.pk}/", {"title": "OCT 病灶分割临床评估", "stage": "active"})
+        with patch("django.utils.timezone.localdate", return_value=date(2026, 7, 4)):
+            project_update_response = self.patch_json(f"/api/admin/projects/{project.pk}/", {"title": "OCT 病灶分割临床评估", "stage": "active"})
         self.assertEqual(project_update_response.status_code, 200)
         project.refresh_from_db()
         self.assertEqual(project.title, "OCT 病灶分割临床评估")
         self.assertEqual(project.stage, ProjectStage.ACTIVE)
+        self.assertEqual(project.started_at, date(2026, 7, 4))
+        self.assertEqual(project.delivery_due_date, date(2026, 9, 4))
+        self.assertEqual(project_update_response.json()["data"]["delivery_due_date"], "2026-09-04")
 
         file_delete_response = self.client.delete(f"/api/admin/theme-files/{file_id}/")
         self.assertEqual(file_delete_response.status_code, 200)
@@ -2008,9 +2095,13 @@ class ApiTests(TestCase):
         student = User.objects.create_user(username="student1", password="StrongPass12345")
         student.profile.role_type = RoleType.UNDERGRAD_OR_BELOW
         student.profile.save(update_fields=["role_type", "updated_at"])
+        engineer = User.objects.create_user(username="engineerstudent1", password="StrongPass12345")
+        engineer.profile.role_type = RoleType.ENGINEER
+        engineer.profile.save(update_fields=["role_type", "updated_at"])
         ProjectInterest.objects.create(project=self.project, user=doctor, role="医生", status=InteractionStatus.APPROVED)
         ProjectInterest.objects.create(project=self.project, user=doctor2, role="医生", status=InteractionStatus.APPROVED)
         ProjectInterest.objects.create(project=self.project, user=student, role="学生", status=InteractionStatus.APPROVED)
+        ProjectInterest.objects.create(project=self.project, user=engineer, role="AI工程师", status=InteractionStatus.APPROVED)
 
         roles = {item["key"]: item for item in self.project.team_status["required_roles"]}
 
@@ -2019,8 +2110,9 @@ class ApiTests(TestCase):
         self.assertTrue(roles["doctor"]["overfilled"])
         self.assertEqual(roles["doctor"]["status"], "overfilled")
         self.assertTrue(roles["student"]["ready"])
-        self.assertFalse(roles["student"]["overfilled"])
-        self.assertEqual(roles["student"]["status"], "ready")
+        self.assertEqual(roles["student"]["count"], 2)
+        self.assertTrue(roles["student"]["overfilled"])
+        self.assertEqual(roles["student"]["status"], "overfilled")
         self.assertFalse(roles["leader"]["ready"])
         self.assertFalse(roles["leader"]["overfilled"])
         self.assertEqual(roles["leader"]["status"], "missing")
@@ -2490,6 +2582,10 @@ class ApiTests(TestCase):
             dataset_pdf.parent.mkdir(parents=True, exist_ok=True)
             project_pdf.write_bytes(b"%PDF-1.4\n% Project detail\n%%EOF\n")
             dataset_pdf.write_bytes(b"%PDF-1.4\n% Dataset description\n%%EOF\n")
+            self.project.stage = ProjectStage.ACTIVE
+            self.project.started_at = date(2026, 7, 4)
+            self.project.delivery_due_date = date(2026, 9, 4)
+            self.project.save(update_fields=["stage", "started_at", "delivery_due_date", "updated_at"])
             ProjectDocument.objects.create(
                 project=self.project,
                 doc_type=ProjectDocument.DocumentType.PDF,
@@ -2537,6 +2633,8 @@ class ApiTests(TestCase):
                 manifest = json.loads(archive.read("openmedailab-backup.json").decode("utf-8"))
                 self.assertEqual(manifest["counts"]["themes"], 1)
                 self.assertEqual(manifest["counts"]["projects"], 1)
+                self.assertEqual(manifest["projects"][0]["started_at"], "2026-07-04")
+                self.assertEqual(manifest["projects"][0]["delivery_due_date"], "2026-09-04")
                 self.assertIn("files/project-documents/T0001/detail.pdf", archive.namelist())
                 self.assertIn("files/theme-datasets/antivegf/dataset.pdf", archive.namelist())
 
@@ -2566,6 +2664,8 @@ class ApiTests(TestCase):
             self.project.refresh_from_db()
             self.assertEqual(self.theme.name, "AntiVEGF")
             self.assertEqual(self.project.title, "纵向病例证据 RAG")
+            self.assertEqual(self.project.started_at, date(2026, 7, 4))
+            self.assertEqual(self.project.delivery_due_date, date(2026, 9, 4))
             self.assertEqual(list(self.project.tags.values_list("slug", flat=True)), ["rag"])
             self.assertEqual(self.project.documents.get().title, "课题完整方案")
             self.assertEqual(ThemeFile.objects.get(theme=self.theme).detail_pdf_title, "数据集说明 PDF")
@@ -2792,10 +2892,10 @@ class ApiTests(TestCase):
         rows = list_response.json()["data"]["results"]
         self.assertEqual({row["type"] for row in rows}, {"claim", "sponsor"})
         self.assertEqual({row["user"]["uid"] for row in rows}, {applicant.profile.uid})
+        self.assertEqual({row["user"]["username"] for row in rows}, {"applicant"})
+        self.assertEqual({row["user"]["email"] for row in rows}, {"applicant@example.com"})
         self.assertTrue(any(row["subtype"] == "leader" for row in rows))
         self.assertTrue(any(row["subtype"] == "compute" for row in rows))
-        self.assertNotIn("applicant@example.com", json.dumps(rows, ensure_ascii=False))
-        self.assertNotIn("applicant", json.dumps(rows, ensure_ascii=False))
 
         invalid_review_response = self.patch_json(
             f"/api/admin/interactions/interest/{interest.pk}/status/",
@@ -2928,7 +3028,7 @@ class ApiTests(TestCase):
         self.assertEqual(row["review_comment"], "算力额度信息不足")
         self.assertEqual(row["reviewed_by"]["uid"], admin.profile.uid)
 
-    def test_admin_review_requires_reject_note_and_keeps_application_contract(self):
+    def test_admin_review_can_reject_without_note_and_keeps_application_contract(self):
         claim_user = User.objects.create_user(username="rejectclaim", email="rejectclaim@example.com", password="StrongPass12345")
         sponsor_user = User.objects.create_user(username="rejectsponsor", email="rejectsponsor@example.com", password="StrongPass12345")
         claim = ProjectClaimIntent.objects.create(user=claim_user, project=self.project, claim_type="leader", status=InteractionStatus.PENDING)
@@ -2938,35 +3038,31 @@ class ApiTests(TestCase):
         for kind, item in (("claim", claim), ("sponsor", sponsor)):
             response = self.patch_json(
                 f"/api/admin/interactions/{kind}/{item.pk}/status/",
-                {"status": "rejected", "review_note": "  "},
+                {"status": "rejected"},
             )
-            self.assertEqual(response.status_code, 422)
-            payload = response.json()
-            self.assertEqual(payload["error"]["code"], "review_note_required")
-            self.assertEqual(payload["error"]["details"]["review_note"][0], "拒绝申请时必须填写审核意见。")
-            self.assertEqual(payload["errors"]["review_note"][0], "拒绝申请时必须填写审核意见。")
+            self.assertEqual(response.status_code, 200)
             item.refresh_from_db()
-            self.assertEqual(item.status, InteractionStatus.PENDING)
+            self.assertEqual(item.status, InteractionStatus.REJECTED)
             self.assertEqual(item.review_comment, "")
-            self.assertIsNone(item.reviewed_by)
-            self.assertIsNone(item.reviewed_at)
+            self.assertEqual(item.reviewed_by, admin)
+            self.assertIsNotNone(item.reviewed_at)
             self.assertTrue(
                 AuditLog.objects.filter(
                     actor=admin,
                     action="interaction.review",
                     target_type=item.__class__.__name__,
                     target_id=str(item.pk),
-                    status="failed",
-                    error_code="review_note_required",
+                    status="success",
                 ).exists()
             )
 
-        list_response = self.client.get("/api/admin/interactions/?status=pending")
+        list_response = self.client.get("/api/admin/interactions/?status=rejected")
         self.assertEqual(list_response.status_code, 200)
         rows = list_response.json()["data"]["results"]
         claim_row = next(row for row in rows if row["type"] == "claim" and row["id"] == claim.pk)
         sponsor_row = next(row for row in rows if row["type"] == "sponsor" and row["id"] == sponsor.pk)
         self.assertEqual(claim_row["detail"]["claimed_unit_name"], "")
+        self.assertEqual(claim_row["detail"]["claimed_unit_name_display"], "未填写")
         self.assertIn("review_comment", claim_row["detail"])
         self.assertIn("reviewed_by", claim_row["detail"])
         self.assertIn("reviewed_at", claim_row["detail"])
@@ -2977,6 +3073,67 @@ class ApiTests(TestCase):
         self.assertIn("reviewed_at", sponsor_row["detail"])
         self.assertIn("created_at", sponsor_row)
         self.assertIn("updated_at", sponsor_row)
+
+    def test_claim_review_allows_multiple_pending_and_auto_rejects_same_slot_after_approval(self):
+        first = User.objects.create_user(username="firstunit_a", email="firstunit-a@example.com", password="StrongPass12345")
+        second = User.objects.create_user(username="firstunit_b", email="firstunit-b@example.com", password="StrongPass12345")
+        first.profile.organization = "厦门弘爱医院"
+        first.profile.save(update_fields=["organization", "updated_at"])
+
+        self.client.force_login(first)
+        first_response = self.post_json(
+            f"/api/projects/{self.project.pk}/claim/",
+            {"claim_type": "paper_first_unit", "claimed_unit_name": "第一单位A", "message": "申请第一单位 A"},
+        )
+        self.assertEqual(first_response.status_code, 201)
+
+        self.client.force_login(second)
+        second_response = self.post_json(
+            f"/api/projects/{self.project.pk}/claim/",
+            {"claim_type": "paper_first_unit", "claimed_unit_name": "第一单位B", "message": "申请第一单位 B"},
+        )
+        self.assertEqual(second_response.status_code, 201)
+
+        first_claim = ProjectClaimIntent.objects.get(user=first, project=self.project, claim_type="paper_first_unit")
+        second_claim = ProjectClaimIntent.objects.get(user=second, project=self.project, claim_type="paper_first_unit")
+        self.assertEqual(
+            ProjectClaimIntent.objects.filter(project=self.project, claim_type="paper_first_unit", status=InteractionStatus.PENDING).count(),
+            2,
+        )
+
+        self.login_platform_admin()
+        list_response = self.client.get("/api/admin/interactions/?type=claim&q=firstunit&page_size=10")
+        self.assertEqual(list_response.status_code, 200)
+        rows = list_response.json()["data"]["results"]
+        first_row = next(row for row in rows if row["id"] == first_claim.pk)
+        second_row = next(row for row in rows if row["id"] == second_claim.pk)
+        self.assertEqual(first_row["user"]["username"], "firstunit_a")
+        self.assertEqual(first_row["user"]["email"], "firstunit-a@example.com")
+        self.assertEqual(first_row["user"]["organization"], "厦门弘爱医院")
+        self.assertEqual(second_row["user"]["organization"], "")
+        self.assertEqual(first_row["application_rank"], 1)
+        self.assertEqual(second_row["application_rank"], 2)
+        self.assertIn("created_at_timestamp", first_row)
+
+        approve_response = self.patch_json(
+            f"/api/admin/interactions/claim/{second_claim.pk}/status/",
+            {"status": "approved", "review_note": "管理员选择第二位候选人"},
+        )
+        self.assertEqual(approve_response.status_code, 200)
+        first_claim.refresh_from_db()
+        second_claim.refresh_from_db()
+        self.assertEqual(second_claim.status, InteractionStatus.APPROVED)
+        self.assertEqual(first_claim.status, InteractionStatus.REJECTED)
+        self.assertEqual(first_claim.review_comment, "已有候选人通过")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action="interaction.review",
+                target_type="ProjectClaimIntent",
+                target_id=str(first_claim.pk),
+                after__auto_rejected_by_approved_claim_id=second_claim.pk,
+                status="success",
+            ).exists()
+        )
 
     def test_admin_interaction_list_prioritizes_pending_by_oldest_created_at(self):
         first_user = User.objects.create_user(username="oldpending", email="oldpending@example.com", password="StrongPass12345")
@@ -3056,6 +3213,28 @@ class ApiTests(TestCase):
         intent.refresh_from_db()
         self.assertEqual(intent.status, InteractionStatus.APPROVED)
         self.assertEqual(intent.note, "补充说明")
+
+    def test_quick_sponsor_types_can_submit_without_note(self):
+        sponsor_user = User.objects.create_user(username="sponsornonote", email="sponsor-nonote@example.com", password="StrongPass12345")
+        self.client.force_login(sponsor_user)
+
+        compute_response = self.post_json(
+            f"/api/projects/{self.project.pk}/sponsor/",
+            {"sponsor_type": "compute"},
+        )
+        labor_response = self.post_json(
+            f"/api/projects/{self.project.pk}/sponsor/",
+            {"sponsor_type": "labor_fee"},
+        )
+
+        self.assertEqual(compute_response.status_code, 201)
+        self.assertEqual(labor_response.status_code, 201)
+        self.assertEqual(compute_response.json()["data"]["note"], "")
+        self.assertEqual(labor_response.json()["data"]["note"], "")
+        self.assertEqual(
+            set(SponsorIntent.objects.filter(user=sponsor_user, project=self.project).values_list("sponsor_type", "note", "status")),
+            {("compute", "", InteractionStatus.PENDING), ("labor_fee", "", InteractionStatus.PENDING)},
+        )
 
     def test_active_sponsor_can_update_note_after_recruiting_stage_ends(self):
         sponsor_user = User.objects.create_user(username="sponsorpostrecruit", email="sponsor-post-recruit@example.com", password="StrongPass12345")
@@ -3332,6 +3511,8 @@ class ApiTests(TestCase):
         leader_user = User.objects.create_user(username="leaderclaimant", email="leaderclaimant@example.com", password="StrongPass12345")
         first_unit_user = User.objects.create_user(username="firstunitclaimant", email="firstunitclaimant@example.com", password="StrongPass12345")
         next_user = User.objects.create_user(username="nextclaimant", email="nextclaimant@example.com", password="StrongPass12345")
+        first_unit_user.profile.organization = "中山大学附属第一医院"
+        first_unit_user.profile.save(update_fields=["organization", "updated_at"])
 
         self.client.force_login(leader_user)
         leader_response = self.post_json(
@@ -3350,42 +3531,37 @@ class ApiTests(TestCase):
         self.assertEqual(duplicate_own_response.json()["error"]["code"], "claim_already_active")
 
         self.client.force_login(first_unit_user)
-        occupied_leader_response = self.post_json(
+        second_leader_response = self.post_json(
             f"/api/projects/{self.project.pk}/claim/",
             {"claim_type": "leader", "message": "另一个负责人申请"},
         )
-        self.assertEqual(occupied_leader_response.status_code, 409)
-        self.assertEqual(occupied_leader_response.json()["error"]["code"], "claim_slot_occupied")
-
-        missing_unit_response = self.post_json(
-            f"/api/projects/{self.project.pk}/claim/",
-            {"claim_type": "paper_first_unit", "message": "申请第一单位"},
-        )
-        self.assertEqual(missing_unit_response.status_code, 422)
-        self.assertEqual(missing_unit_response.json()["error"]["code"], "paper_first_unit_required")
+        self.assertEqual(second_leader_response.status_code, 201)
+        second_leader_claim = ProjectClaimIntent.objects.get(user=first_unit_user, project=self.project, claim_type="leader")
+        self.assertEqual(second_leader_claim.status, InteractionStatus.PENDING)
 
         first_unit_response = self.post_json(
             f"/api/projects/{self.project.pk}/claim/",
-            {
-                "claim_type": "paper_first_unit",
-                "claimed_unit_name": "中山大学附属第一医院",
-            },
+            {"claim_type": "paper_first_unit"},
         )
         self.assertEqual(first_unit_response.status_code, 201)
         first_unit_payload = first_unit_response.json()["data"]
         self.assertEqual(first_unit_payload["claimed_unit_name"], "中山大学附属第一医院")
+        self.assertEqual(first_unit_payload["claimed_unit_name_display"], "中山大学附属第一医院")
         self.assertIn("中山大学附属第一医院", first_unit_payload["message"])
 
         self.client.force_login(next_user)
-        occupied_unit_response = self.post_json(
+        second_unit_response = self.post_json(
             f"/api/projects/{self.project.pk}/claim/",
             {
                 "claim_type": "paper_first_unit",
                 "claimed_unit_name": "北京协和医院",
             },
         )
-        self.assertEqual(occupied_unit_response.status_code, 409)
-        self.assertEqual(occupied_unit_response.json()["error"]["code"], "claim_slot_occupied")
+        self.assertEqual(second_unit_response.status_code, 201)
+        self.assertEqual(
+            ProjectClaimIntent.objects.filter(project=self.project, claim_type="paper_first_unit", status=InteractionStatus.PENDING).count(),
+            2,
+        )
 
         admin = self.login_platform_admin()
         claim_review_response = self.patch_json(
@@ -3394,7 +3570,10 @@ class ApiTests(TestCase):
         )
         self.assertEqual(claim_review_response.status_code, 200)
         leader_claim.refresh_from_db()
+        second_leader_claim.refresh_from_db()
         self.assertEqual(leader_claim.status, InteractionStatus.APPROVED)
+        self.assertEqual(second_leader_claim.status, InteractionStatus.REJECTED)
+        self.assertEqual(second_leader_claim.review_comment, "已有候选人通过")
 
         self.client.force_login(leader_user)
         withdraw_response = self.patch_json(
@@ -3432,7 +3611,8 @@ class ApiTests(TestCase):
         self.assertEqual(first_unit_claim.status, InteractionStatus.REJECTED)
         self.assertEqual(first_unit_claim.reviewed_by, admin)
 
-        self.client.force_login(next_user)
+        fresh_unit_user = User.objects.create_user(username="freshunitclaimant", email="freshunit@example.com", password="StrongPass12345")
+        self.client.force_login(fresh_unit_user)
         released_unit_response = self.post_json(
             f"/api/projects/{self.project.pk}/claim/",
             {
@@ -3443,7 +3623,42 @@ class ApiTests(TestCase):
         self.assertEqual(released_unit_response.status_code, 201)
         self.assertEqual(released_unit_response.json()["data"]["claimed_unit_name"], "北京协和医院")
 
-    def test_pending_review_required_claim_cannot_be_withdrawn_by_user(self):
+    def test_paper_first_unit_claim_allows_empty_profile_organization(self):
+        user = User.objects.create_user(username="emptyunitclaimant", email="emptyunitclaimant@example.com", password="StrongPass12345")
+        user.profile.organization = ""
+        user.profile.save(update_fields=["organization", "updated_at"])
+        self.client.force_login(user)
+
+        response = self.post_json(
+            f"/api/projects/{self.project.pk}/claim/",
+            {"claim_type": "paper_first_unit"},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        payload = response.json()["data"]
+        self.assertEqual(payload["claimed_unit_name"], "")
+        self.assertEqual(payload["claimed_unit_name_display"], "未填写")
+        claim = ProjectClaimIntent.objects.get(user=user, project=self.project, claim_type="paper_first_unit")
+        self.assertEqual(claim.claimed_unit_name, "")
+        admin = self.login_platform_admin()
+        list_response = self.client.get("/api/admin/interactions/?status=pending&type=claim")
+        self.assertEqual(list_response.status_code, 200)
+        row = next(item for item in list_response.json()["data"]["results"] if item["id"] == claim.pk)
+        self.assertEqual(row["user"]["organization"], "")
+        self.assertEqual(row["detail"]["claimed_unit_name"], "")
+        self.assertEqual(row["detail"]["claimed_unit_name_display"], "未填写")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=user,
+                action="interaction.submit_claim_for_review",
+                target_type="ProjectClaimIntent",
+                target_id=str(claim.pk),
+                status="success",
+            ).exists()
+        )
+        self.assertEqual(admin.profile.uid, PLATFORM_ADMIN_UID)
+
+    def test_pending_review_required_claim_withdraw_rules_by_type(self):
         user = User.objects.create_user(username="pendingclaimwithdraw", email="pendingclaimwithdraw@example.com", password="StrongPass12345")
         claim = ProjectClaimIntent.objects.create(
             user=user,
@@ -3468,6 +3683,50 @@ class ApiTests(TestCase):
                 error_code="claim_pending_cannot_withdraw",
             ).exists()
         )
+
+        first_unit_user = User.objects.create_user(username="pendingunitwithdraw", email="pendingunitwithdraw@example.com", password="StrongPass12345")
+        first_unit_claim = ProjectClaimIntent.objects.create(
+            user=first_unit_user,
+            project=self.project,
+            claim_type="paper_first_unit",
+            status=InteractionStatus.PENDING,
+        )
+        self.client.force_login(first_unit_user)
+
+        first_unit_response = self.patch_json(
+            f"/api/me/interactions/claim/{first_unit_claim.pk}/withdraw/",
+            {"reason": "用户主动撤回第一单位认领"},
+        )
+
+        self.assertEqual(first_unit_response.status_code, 200)
+        first_unit_claim.refresh_from_db()
+        self.assertEqual(first_unit_claim.status, InteractionStatus.WITHDRAWN)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action="interaction.withdraw",
+                target_type="ProjectClaimIntent",
+                target_id=str(first_unit_claim.pk),
+                status="success",
+            ).exists()
+        )
+
+        approved_unit_user = User.objects.create_user(username="approvedunitwithdraw", email="approvedunitwithdraw@example.com", password="StrongPass12345")
+        approved_unit_claim = ProjectClaimIntent.objects.create(
+            user=approved_unit_user,
+            project=self.project,
+            claim_type="paper_first_unit",
+            status=InteractionStatus.APPROVED,
+        )
+        self.client.force_login(approved_unit_user)
+
+        approved_unit_response = self.patch_json(
+            f"/api/me/interactions/claim/{approved_unit_claim.pk}/withdraw/",
+            {"reason": "用户主动撤回已通过第一单位认领"},
+        )
+
+        self.assertEqual(approved_unit_response.status_code, 200)
+        approved_unit_claim.refresh_from_db()
+        self.assertEqual(approved_unit_claim.status, InteractionStatus.WITHDRAWN)
 
     def test_claim_availability_reports_action_and_reason_codes(self):
         anonymous_response = self.client.get("/api/projects/?page_size=10")
@@ -3515,7 +3774,8 @@ class ApiTests(TestCase):
         self.assertEqual(progress_response.status_code, 200)
         progress_project = progress_response.json()["data"]["project"]
         self.assertEqual(progress_project["claim_availability"]["leader"]["action"], "withdraw")
-        self.assertEqual(progress_project["claim_availability"]["paper_first_unit"]["action"], "pending")
+        self.assertEqual(progress_project["claim_availability"]["paper_first_unit"]["action"], "withdraw")
+        self.assertEqual(progress_project["claim_availability"]["paper_first_unit"]["own_status"], InteractionStatus.PENDING)
         self.assertIn("paper_first_unit", progress_project["viewer_state"]["claim_types"])
 
         other = User.objects.create_user(username="availabilityother", email="availabilityother@example.com", password="StrongPass12345")
@@ -4251,6 +4511,7 @@ class ApiTests(TestCase):
                 "email": "apiuser@example.com",
                 "display_name": "API User",
                 "role_type": "undergrad_or_below",
+                "contact_wechat": "apiuser-wechat",
             },
         )
         self.assertEqual(register_response.status_code, 201)
@@ -4379,6 +4640,7 @@ class ApiTests(TestCase):
                 "email": "fresh@example.com",
                 "display_name": "Duplicate",
                 "role_type": "undergrad_or_below",
+                "contact_wechat": "apiuser-wechat",
                 "password1": "StrongPass12345",
                 "password2": "StrongPass12345",
             },
@@ -4393,6 +4655,7 @@ class ApiTests(TestCase):
                 "email": "TAKEN@example.com",
                 "display_name": "Duplicate Email",
                 "role_type": "undergrad_or_below",
+                "contact_wechat": "apiuser-wechat",
                 "password1": "StrongPass12345",
                 "password2": "StrongPass12345",
             },
@@ -4406,12 +4669,43 @@ class ApiTests(TestCase):
                 "username": "missingemail",
                 "display_name": "Missing Email",
                 "role_type": "undergrad_or_below",
+                "contact_wechat": "apiuser-wechat",
                 "password1": "StrongPass12345",
                 "password2": "StrongPass12345",
             },
         )
         self.assertEqual(missing_email.status_code, 422)
         self.assertIn("email", missing_email.json()["error"]["details"])
+
+        missing_role = self.post_json(
+            "/api/auth/register/",
+            {
+                "username": "missingrole",
+                "email": "missingrole@example.com",
+                "display_name": "Missing Role",
+                "role_type": "",
+                "contact_wechat": "apiuser-wechat",
+                "password1": "StrongPass12345",
+                "password2": "StrongPass12345",
+            },
+        )
+        self.assertEqual(missing_role.status_code, 422)
+        self.assertIn("role_type", missing_role.json()["error"]["details"])
+
+        missing_wechat = self.post_json(
+            "/api/auth/register/",
+            {
+                "username": "missingwechat",
+                "email": "missingwechat@example.com",
+                "display_name": "Missing Wechat",
+                "role_type": "undergrad_or_below",
+                "contact_wechat": "",
+                "password1": "StrongPass12345",
+                "password2": "StrongPass12345",
+            },
+        )
+        self.assertEqual(missing_wechat.status_code, 422)
+        self.assertIn("contact_wechat", missing_wechat.json()["error"]["details"])
 
         invalid_email = self.post_json(
             "/api/auth/register/",
@@ -4420,6 +4714,7 @@ class ApiTests(TestCase):
                 "email": "not-an-email",
                 "display_name": "Bad Email",
                 "role_type": "undergrad_or_below",
+                "contact_wechat": "apiuser-wechat",
                 "password1": "StrongPass12345",
                 "password2": "StrongPass12345",
             },
@@ -4434,6 +4729,7 @@ class ApiTests(TestCase):
                 "email": "weak@example.com",
                 "display_name": "Weak",
                 "role_type": "undergrad_or_below",
+                "contact_wechat": "apiuser-wechat",
                 "password1": "123",
                 "password2": "123",
             },
@@ -4448,6 +4744,7 @@ class ApiTests(TestCase):
                 "email": "mismatch@example.com",
                 "display_name": "Mismatch",
                 "role_type": "undergrad_or_below",
+                "contact_wechat": "apiuser-wechat",
                 "password1": "StrongPass12345",
                 "password2": "OtherPass12345",
             },
@@ -4462,6 +4759,7 @@ class ApiTests(TestCase):
                 "email": "badrole@example.com",
                 "display_name": "Bad Role",
                 "role_type": "admin",
+                "contact_wechat": "badrole-wechat",
                 "password1": "StrongPass12345",
                 "password2": "StrongPass12345",
             },
@@ -4528,6 +4826,7 @@ class ApiTests(TestCase):
                     "email": f"{role}@example.com",
                     "display_name": role,
                     "role_type": role,
+                    "contact_wechat": f"{role}-wechat",
                     "password1": "StrongPass12345",
                     "password2": "StrongPass12345",
                 },
@@ -4568,6 +4867,7 @@ class ApiTests(TestCase):
                     "email": f"{role}-credit@example.com",
                     "display_name": f"{role} credit",
                     "role_type": role,
+                    "contact_wechat": f"{role}-wechat",
                     "password1": "StrongPass12345",
                     "password2": "StrongPass12345",
                 },
@@ -4591,6 +4891,7 @@ class ApiTests(TestCase):
             password="StrongPass12345",
         )
         user = User.objects.create_user(username="resetbyadmin", email="resetbyadmin@example.com", password="StrongPass12345")
+        complete_user_profile_for_test(user)
         other_user = User.objects.create_user(username="otherreset", email="otherreset@example.com", password="StrongPass12345")
         uid = user.profile.uid
 
@@ -4717,6 +5018,7 @@ class ApiTests(TestCase):
                         "email": "rollback@example.com",
                         "display_name": "Rollback User",
                         "role_type": "undergrad_or_below",
+                        "contact_wechat": "rollback-wechat",
                         "password1": "StrongPass12345",
                         "password2": "StrongPass12345",
                     },
@@ -4733,6 +5035,7 @@ class ApiTests(TestCase):
                         "email": "uidrollback@example.com",
                         "display_name": "UID Rollback",
                         "role_type": "undergrad_or_below",
+                        "contact_wechat": "rollback-wechat",
                         "password1": "StrongPass12345",
                         "password2": "StrongPass12345",
                     },
@@ -4745,6 +5048,7 @@ class ApiTests(TestCase):
             "email": "singleledger@example.com",
             "display_name": "Single Ledger",
             "role_type": "undergrad_or_below",
+            "contact_wechat": "singleledger-wechat",
             "password1": "StrongPass12345",
             "password2": "StrongPass12345",
         }
@@ -4806,12 +5110,13 @@ class InteractionConcurrencyTests(TransactionTestCase):
             email=f"{username}@example.com",
             password="StrongPass12345",
         )
+        complete_user_profile_for_test(user)
         user.profile.credit_balance = credits
         user.profile.save(update_fields=["credit_balance", "updated_at"])
         return user
 
     def _client_for(self, user):
-        client = Client()
+        client = ProfileCompleteClient()
         client.raise_request_exception = False
         client.force_login(user)
         return client
@@ -4885,44 +5190,43 @@ class InteractionConcurrencyTests(TransactionTestCase):
 
         self._assert_no_server_errors(results)
         statuses = [status for status, _ in results]
-        self.assertEqual(statuses.count(201), 1, results)
-        self.assertEqual(statuses.count(409), 1, results)
-        active_count = ProjectClaimIntent.objects.filter(
+        self.assertEqual(statuses.count(201), 2, results)
+        pending_count = ProjectClaimIntent.objects.filter(
             project=self.project,
             claim_type="leader",
-            status__in=[InteractionStatus.PENDING, InteractionStatus.APPROVED],
+            status=InteractionStatus.PENDING,
         ).count()
-        self.assertEqual(active_count, 1)
+        self.assertEqual(pending_count, 2)
 
     def test_concurrent_paper_first_unit_claim_allows_only_one_active_claim(self):
         first = self._user("paper_claim_a")
         second = self._user("paper_claim_b")
         first_client = self._client_for(first)
         second_client = self._client_for(second)
+        project = self.other_project
 
         results = self._parallel(
             lambda: self._post_with_client(
                 first_client,
-                f"/api/projects/{self.project.pk}/claim/",
+                f"/api/projects/{project.pk}/claim/",
                 {"claim_type": "paper_first_unit", "claimed_unit_name": "第一单位A", "message": "申请第一单位 A"},
             ),
             lambda: self._post_with_client(
                 second_client,
-                f"/api/projects/{self.project.pk}/claim/",
+                f"/api/projects/{project.pk}/claim/",
                 {"claim_type": "paper_first_unit", "claimed_unit_name": "第一单位B", "message": "申请第一单位 B"},
             ),
         )
 
         self._assert_no_server_errors(results)
         statuses = [status for status, _ in results]
-        self.assertEqual(statuses.count(201), 1, results)
-        self.assertEqual(statuses.count(409), 1, results)
-        active_count = ProjectClaimIntent.objects.filter(
-            project=self.project,
+        self.assertEqual(statuses.count(201), 2, results)
+        pending_count = ProjectClaimIntent.objects.filter(
+            project=project,
             claim_type="paper_first_unit",
-            status__in=[InteractionStatus.PENDING, InteractionStatus.APPROVED],
+            status=InteractionStatus.PENDING,
         ).count()
-        self.assertEqual(active_count, 1)
+        self.assertEqual(pending_count, 2)
 
     def test_concurrent_sponsor_resubmit_does_not_duplicate_active_intent(self):
         sponsor = self._user("sponsor_concurrent")

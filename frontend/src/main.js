@@ -1,5 +1,5 @@
 import { createApp, computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { API_BASE, api, initCsrf } from "./api.js";
+import { API_BASE, ApiError, api, initCsrf } from "./api.js";
 import { isPointInsideProfileHoverZone } from "./profileMenu.js";
 import { normalizeProjectImportFiles, parseProjectJsonImport, projectImportFileKey, projectImportUploadFile, qualityCheckProjectPayload, selectedProjectJsonFiles, sortProjectImportRows, summarizeProjectImportFiles } from "./projectJsonImport.js";
 import { latestRelease, releaseHistory, sectionEntries } from "./release.js";
@@ -139,7 +139,7 @@ const FAQ_ENTRIES = [
   },
   {
     question: "如何资助一个课题？",
-    answer: "在课题卡片点击“资助算力”或“资助劳务”提交对应资助意向，并填写资助金额或算力情况。资助意向需要管理员审批，审批通过后会在个人空间和管理端记录状态。"
+    answer: "在课题卡片点击“资助算力”或“资助劳务”即可提交对应资助意向。资助意向需要管理员审批，审批通过后会在个人空间和管理端记录状态。"
   },
   {
     question: "主题的数据集说明在哪里看？",
@@ -147,7 +147,7 @@ const FAQ_ENTRIES = [
   },
   {
     question: "遇到登录、课题或协作问题怎么办？",
-    answer: "如果管理员上传了联系管理员或社区二维码，会显示在本页底部。扫码后可联系平台管理员或加入社区沟通。"
+    answer: "点击左侧导航中的“联系管理员”，扫码后可联系平台管理员处理数据清洗、项目合作、第一单位认领等事项。"
   }
 ];
 
@@ -156,6 +156,7 @@ const state = reactive({
   loading: false,
   loadingMore: false,
   toast: "",
+  adminContactModalOpen: false,
   route: parseRoute(),
   user: null,
   rbac: null,
@@ -275,6 +276,7 @@ const state = reactive({
     interactionPagination: {},
     interactionFilters: { type: "", status: "pending", q: "", page: 1, page_size: 50 },
     loadingInteractions: false,
+    reviewingInteractionKeys: [],
     reviewModal: {
       open: false,
       item: null,
@@ -335,7 +337,7 @@ const state = reactive({
   },
   forms: {
     login: { username: "", password: "" },
-    register: { username: "", email: "", display_name: "", role_type: "undergrad_or_below", password1: "", password2: "" },
+    register: { username: "", email: "", display_name: "", role_type: "", contact_wechat: "", password1: "", password2: "" },
     passwordChange: { password1: "", password2: "" },
     participation: { authorship_intention: "contribution", message: "" },
     leadClaim: { message: "", error: "", previous_review_comment: "" },
@@ -418,6 +420,7 @@ const App = {
       ];
       if (state.user) {
         items.push({ name: "dashboard", label: "个人中心" });
+        items.push({ name: "contactAdmin", label: "联系管理员" });
       }
       if (can("view_admin_console")) items.push({ name: "admin", label: "管理" });
       return items;
@@ -437,6 +440,7 @@ const App = {
     const platformStats = computed(() => state.meta.platform_stats || { registered_user_count: 0, online_user_count: 0, online_window_seconds: 300 });
     const sidebarQrEntries = computed(() => mergeSidebarQrEntries(state.meta.sidebar_qr_entries || []));
     const faqQrEntries = computed(() => sidebarQrEntries.value.filter((entry) => entry.has_image && sidebarQrImageSrc(entry)));
+    const adminContactQrEntry = computed(() => sidebarQrEntries.value.find((entry) => entry.key === "admin-contact") || null);
     const authorshipIntentOptions = computed(() => state.meta.authorship_intents?.length ? state.meta.authorship_intents : [
       { value: "no_interest", label: "对署名没有兴趣" },
       { value: "contribution", label: "普通参与，按贡献" },
@@ -492,6 +496,7 @@ const App = {
     const sponsorModalRef = ref(null);
     const reviewModalRef = ref(null);
     const releaseModalRef = ref(null);
+    const adminContactModalRef = ref(null);
     const myProjectFormRef = ref(null);
     const adminProjectFormRef = ref(null);
     const adminThemeFormRef = ref(null);
@@ -501,6 +506,7 @@ const App = {
     let lastModalTrigger = null;
     const modalOpen = computed(() => Boolean(
       state.releaseModalOpen ||
+      state.adminContactModalOpen ||
       state.confirmDialog.open ||
       state.admin.themeFormOpen ||
       state.admin.projectFormOpen ||
@@ -628,7 +634,9 @@ const App = {
         state.pagination = data.pagination;
         state.hasMoreProjects = Boolean(data.pagination?.has_next);
       } catch (error) {
-        showToast(error.message);
+        if (!handleProfileCompletionRequired(error)) {
+          showToast(error.message);
+        }
       } finally {
         state.loading = false;
         state.loadingMore = false;
@@ -861,7 +869,9 @@ const App = {
         syncMyProjects(myProjectData);
         syncProfileForm();
       } catch (error) {
-        showToast(error.message);
+        if (!handleProfileCompletionRequired(error)) {
+          showToast(error.message);
+        }
       } finally {
         state.loading = false;
       }
@@ -1008,10 +1018,11 @@ const App = {
     function syncProfileForm() {
       const profile = state.user?.profile;
       if (!profile) return;
+      const publicRoleValues = new Set((state.meta.profile_roles || []).map((role) => role.value));
       state.forms.profile = {
         display_name: profile.display_name || "",
         real_name: profile.real_name || "",
-        role_type: profile.role_type || "undergrad_or_below",
+        role_type: publicRoleValues.has(profile.role_type) ? profile.role_type : "",
         organization: profile.organization || "",
         title: profile.title || "",
         research_interests: profile.research_interests || "",
@@ -1021,6 +1032,70 @@ const App = {
         contact_wechat: profile.contact_wechat || "",
         bio: profile.bio || ""
       };
+    }
+
+    function emptyDashboardData() {
+      return {
+        user: state.user,
+        follows: [],
+        scores: [],
+        interests: [],
+        claims: [],
+        sponsors: [],
+        tasks: [],
+        contributions: [],
+        credits: []
+      };
+    }
+
+    function profileMissingRequiredFields() {
+      const profile = state.user?.profile;
+      if (!profile) return [];
+      if (Array.isArray(profile.required_fields_missing)) return profile.required_fields_missing;
+      const missing = [];
+      if (!profile.role_type || profile.role_type === "other") missing.push("role_type");
+      if (!String(profile.contact_wechat || "").trim()) missing.push("contact_wechat");
+      return missing;
+    }
+
+    function requiresProfileCompletion() {
+      return Boolean(state.user && !isPlatformAdminUser() && !requiresPasswordChange() && profileMissingRequiredFields().length);
+    }
+
+    function profileCompletionMessage() {
+      const missing = profileMissingRequiredFields();
+      const labels = [];
+      if (missing.includes("role_type")) labels.push("身份");
+      if (missing.includes("contact_wechat")) labels.push("微信联系方式");
+      return labels.length
+        ? `请先完善${labels.join("、")}，再使用点赞、参与、认领、资助等协作功能。`
+        : "请先完善身份和微信联系方式，再使用点赞、参与、认领、资助等协作功能。";
+    }
+
+    function prepareProfileCompletionWorkspace() {
+      openProfileWorkspaceTab({ scroll: false });
+      showToast(profileCompletionMessage());
+    }
+
+    function routeToRequiredProfileCompletion() {
+      prepareProfileCompletionWorkspace();
+      if (state.route.name !== "dashboard") {
+        navigate("dashboard");
+      }
+    }
+
+    function isProfileCompletionRequiredError(error) {
+      return error instanceof ApiError && error.payload?.error?.code === "profile_completion_required";
+    }
+
+    function handleProfileCompletionRequired(error) {
+      if (!isProfileCompletionRequiredError(error)) return false;
+      if (error.payload?.error?.details && state.user?.profile) {
+        state.user.profile.required_fields_missing = Object.keys(error.payload.error.details);
+        state.user.profile.services_available = false;
+      }
+      routeToRequiredProfileCompletion();
+      return true;
     }
 
     function buildMyApplicationRows(dashboard) {
@@ -1066,7 +1141,7 @@ const App = {
 
     function applicationMessageLine(row) {
       if (!row) return "";
-      if (row.claimed_unit_name) return `拟认领第一单位：${row.claimed_unit_name}`;
+      if (row.claim_type === "paper_first_unit") return `拟认领第一单位：${row.claimed_unit_name_display || row.claimed_unit_name || "未填写"}`;
       if (row.message) return row.message;
       if (row.note) return row.note;
       return topicCode(row.project);
@@ -1074,15 +1149,21 @@ const App = {
 
     function canWithdrawApplication(row) {
       if (!row?.id) return false;
-      if (row.type === "claim") return false;
+      if (row.type === "claim") return row.claim_type === "paper_first_unit" && ["pending", "approved"].includes(row.status);
       return ["pending", "approved"].includes(row.status);
     }
 
     function applicationActionLabel(row) {
-      if (canWithdrawApplication(row)) return row.type === "sponsor" ? "撤回资助意向" : "取消参与";
-      if (row?.status === "rejected" && row.type === "sponsor") {
-        return QUICK_SPONSOR_TYPES.includes(row.sponsor_type) ? "重新提交资助" : "查看课题";
+      if (canWithdrawApplication(row)) {
+        if (row.type === "claim" && row.claim_type === "paper_first_unit") return "撤回认领第一单位";
+        if (row.type === "sponsor" && row.sponsor_type === "compute") return "撤回资助算力";
+        if (row.type === "sponsor" && row.sponsor_type === "labor_fee") return "撤回资助劳务";
+        return row.type === "sponsor" ? "撤回资助意向" : "取消参与";
       }
+      if (row?.status === "rejected" && row.type === "sponsor") {
+        return QUICK_SPONSOR_TYPES.includes(row.sponsor_type) ? `重新提交${sponsorTypeButtonLabel(row.sponsor_type)}` : "查看课题";
+      }
+      if (row?.status === "rejected" && row.type === "claim" && row.claim_type === "paper_first_unit") return "重新认领第一单位";
       if (row?.status === "rejected") return "重新提交申请";
       return "查看课题";
     }
@@ -1099,7 +1180,7 @@ const App = {
           return;
         }
         if (row.type === "claim" && row.claim_type === "paper_first_unit") {
-          openPaperClaimModal(row.project, event, row);
+          await submitPaperClaim(row.project, event);
           return;
         }
         if (row.type === "sponsor") {
@@ -1107,10 +1188,7 @@ const App = {
             navigate("project", { id: row.project?.id });
             return;
           }
-          await openSponsorModal(row.project, row.sponsor_type, event, {
-            note: row.note || "",
-            previousReviewComment: row.review_comment || ""
-          });
+          await submitSponsorAction(row.project, row.sponsor_type, event);
           return;
         }
       }
@@ -1224,12 +1302,28 @@ const App = {
         state.workspaceTab = "overview";
         return;
       }
+      if (tab === "profile") {
+        openProfileWorkspaceTab();
+        return;
+      }
       state.workspaceTab = tab;
       if (tab === "favorites") {
         loadFavorites({ force: true });
       }
       if (tab === "uploads") {
         loadMyProjects({ reset: true });
+      }
+    }
+
+    function openProfileWorkspaceTab(options = {}) {
+      const { scroll = true } = options;
+      state.workspaceTab = "profile";
+      state.dashboard = state.dashboard || emptyDashboardData();
+      syncProfileForm();
+      if (scroll) {
+        nextTick(() => {
+          document.querySelector('[data-testid="profile-panel"]')?.scrollIntoView({ block: "start", behavior: "smooth" });
+        });
       }
     }
 
@@ -1382,13 +1476,24 @@ const App = {
 
     async function saveProfile() {
       if (!state.user) return;
+      const requiredErrors = validateRequiredProfileForm();
+      if (hasAnyErrors(requiredErrors)) {
+        showToast(firstErrorMessage(requiredErrors, "请完善必填资料。"));
+        return;
+      }
       try {
         state.user = await api.profile(state.forms.profile);
         state.rbac = state.user.rbac;
         syncProfileForm();
-        showToast("个人资料已更新");
+        if (requiresProfileCompletion()) {
+          prepareProfileCompletionWorkspace();
+        } else {
+          showToast("个人资料已更新，系统服务已开放。");
+        }
       } catch (error) {
-        showToast(error.message || "个人资料保存失败");
+        if (!handleProfileCompletionRequired(error)) {
+          showToast(error.message || "个人资料保存失败");
+        }
       }
     }
 
@@ -1680,7 +1785,14 @@ const App = {
         state.rbac = state.user.rbac;
         resetUserProjectState();
         showToast("登录成功");
-        navigate(requiresPasswordChange() ? "password-change" : "dashboard");
+        if (requiresPasswordChange()) {
+          navigate("password-change");
+        } else if (requiresProfileCompletion()) {
+          showToast(profileCompletionMessage());
+          navigate("dashboard");
+        } else {
+          navigate("dashboard");
+        }
       } catch (error) {
         showToast(error.message);
       }
@@ -1734,7 +1846,11 @@ const App = {
         state.rbac = state.user.rbac;
         resetUserProjectState();
         showToast("注册成功");
-        navigate("dashboard");
+        if (requiresProfileCompletion()) {
+          routeToRequiredProfileCompletion();
+        } else {
+          navigate("dashboard");
+        }
       } catch (error) {
         const errors = errorsFromApi(error);
         state.formState.registerErrors = errors;
@@ -1833,7 +1949,16 @@ const App = {
     }
 
     function canReviewInteraction(item) {
-      return item?.status === "pending";
+      return item?.status === "pending" && !isReviewingInteraction(item);
+    }
+
+    function interactionReviewKey(item) {
+      return item?.id ? `${item.type}-${item.id}` : "";
+    }
+
+    function isReviewingInteraction(item) {
+      const key = interactionReviewKey(item);
+      return Boolean(key && state.admin.reviewingInteractionKeys.includes(key));
     }
 
     function taskProgressLabel(task) {
@@ -2205,17 +2330,27 @@ const App = {
         showClaimUnavailableFeedback(event, project, "paper_first_unit");
         return;
       }
-      if (action === "pending") {
-        showClaimUnavailableFeedback(event, project, "paper_first_unit");
-        return;
-      }
       if (!ensureLogin()) return;
-      if (action === "withdraw") {
+      if (action === "pending" || action === "withdraw") {
         await withdrawPaperClaim(project);
         return;
       }
       if (isPaperClaimed(project) || isSubmittingPaperClaim(project) || isWithdrawingPaperClaim(project)) return;
-      openPaperClaimModal(project, event);
+      state.submittingPaperClaimProjectIds = addUniqueId(state.submittingPaperClaimProjectIds, project.id);
+      try {
+        const claim = await api.claim(project.id, { claim_type: "paper_first_unit" });
+        markProjectPaperClaimed(project, claim);
+        invalidateProjectStatusCard(project.id);
+        await refreshProjectStatus(project);
+        showToast(claim?.status === "approved" ? "第一单位认领已通过" : "第一单位认领已提交审核");
+        if (state.user) {
+          await loadFavorites({ force: true });
+        }
+      } catch (error) {
+        showToast(error.message || "第一单位认领失败");
+      } finally {
+        state.submittingPaperClaimProjectIds = removeId(state.submittingPaperClaimProjectIds, project.id);
+      }
     }
 
     function openPaperClaimModal(project, event = null, previousOverride = null) {
@@ -2245,10 +2380,6 @@ const App = {
       if (!project?.id) return;
       if (!ensureLogin()) return;
       const unitName = String(state.forms.paperClaim.claimed_unit_name || "").trim();
-      if (!unitName) {
-        state.forms.paperClaim.error = "请填写拟认领的论文第一单位。";
-        return;
-      }
       state.submittingPaperClaimProjectIds = addUniqueId(state.submittingPaperClaimProjectIds, project.id);
       state.paperClaimModal.submitting = true;
       try {
@@ -2256,7 +2387,7 @@ const App = {
         const claim = await api.claim(project.id, {
           claim_type: "paper_first_unit",
           claimed_unit_name: unitName,
-          message: message || `申请认领论文第一单位：${unitName}`
+          message: message || (unitName ? `申请认领论文第一单位：${unitName}` : "申请认领论文第一单位")
         });
         markProjectPaperClaimed(project, claim);
         invalidateProjectStatusCard(project.id);
@@ -2275,24 +2406,67 @@ const App = {
     async function withdrawPaperClaim(project) {
       if (!ensureLogin()) return;
       const request = paperClaimRequestForProject(project);
-      if (!request?.id || !isClaimApproved(request)) {
+      if (!request?.id || !paperClaimCanWithdraw(project)) {
         showToast("没有可撤回的论文第一单位认领");
         return;
       }
       state.withdrawingPaperClaimProjectIds = addUniqueId(state.withdrawingPaperClaimProjectIds, project.id);
       try {
-        const withdrawn = await api.withdrawInteraction("claim", request.id, { reason: "用户主动撤回论文第一单位认领" });
+        const withdrawn = await api.withdrawInteraction("claim", request.id, { reason: "用户主动撤回认领第一单位" });
         markProjectPaperClaimWithdrawn(project, withdrawn || request);
         invalidateProjectStatusCard(project.id);
         await refreshProjectStatus(project);
-        showToast("已撤回论文第一单位认领");
+        showToast("已撤回认领第一单位");
         if (state.user) {
           await loadFavorites({ force: true });
         }
       } catch (error) {
-        showToast(error.message || "撤回论文第一单位认领失败");
+        showToast(error.message || "撤回认领第一单位失败");
       } finally {
         state.withdrawingPaperClaimProjectIds = removeId(state.withdrawingPaperClaimProjectIds, project.id);
+      }
+    }
+
+    async function submitSponsorAction(project, sponsorType, event = null) {
+      if (!ensureLogin()) return;
+      if (isPlatformAdminUser()) {
+        showSponsorContactCard(event, project, sponsorType);
+        showToast(platformAdminSponsorReason());
+        return;
+      }
+      if (!project?.id) {
+        showToast("请选择要资助的课题");
+        return;
+      }
+      if (!QUICK_SPONSOR_TYPES.includes(sponsorType)) {
+        showToast("该资助类型暂不在课题主入口开放");
+        return;
+      }
+      if (isSubmittingSponsor(project) || isWithdrawingSponsor(project)) return;
+      const currentRequest = sponsorRequestByType(project, sponsorType);
+      if (isActiveParticipationRequest(currentRequest)) {
+        await withdrawSponsorRequest(project, currentRequest);
+        return;
+      }
+      if (!canRecruitProject(project)) {
+        showToast("当前阶段暂不接受新的资助意向");
+        return;
+      }
+      state.forms.sponsor.sponsor_type = sponsorType;
+      state.submittingSponsorProjectIds = addUniqueId(state.submittingSponsorProjectIds, project.id);
+      try {
+        const request = await api.sponsor(project.id, { sponsor_type: sponsorType });
+        markProjectSponsorSubmitted(project, request);
+        invalidateProjectStatusCard(project.id);
+        await refreshProjectStatus(project);
+        showToast(`${sponsorTypeButtonLabel(sponsorType)}意向已提交审核`);
+        if (state.user) {
+          await loadFavorites({ force: true });
+        }
+      } catch (error) {
+        showToast(error.message || `${sponsorTypeButtonLabel(sponsorType)}提交失败`);
+      } finally {
+        state.submittingSponsorProjectIds = removeId(state.submittingSponsorProjectIds, project.id);
       }
     }
 
@@ -2419,15 +2593,7 @@ const App = {
         showToast("没有可撤回的资助意向");
         return;
       }
-      const typeLabel = sponsorTypeLabel(targetRequest.sponsor_type);
       const buttonLabel = sponsorTypeButtonLabel(targetRequest.sponsor_type);
-      const confirmed = await openConfirmDialog({
-        title: "撤回资助",
-        message: `确认撤回${buttonLabel}？撤回后可重新提交资助意向。`,
-        confirmText: `撤回${sponsorTypeButtonLabel(targetRequest.sponsor_type)}`,
-        tone: "danger"
-      });
-      if (!confirmed) return;
       state.withdrawingSponsorProjectIds = addUniqueId(state.withdrawingSponsorProjectIds, project.id);
       try {
         const withdrawn = await api.withdrawInteraction("sponsor", targetRequest.id, { reason: `用户主动撤回${buttonLabel}` });
@@ -2439,7 +2605,7 @@ const App = {
           await loadFavorites({ force: true });
         }
       } catch (error) {
-        showToast(error.message || `撤回${typeLabel}失败`);
+        showToast(error.message || `撤回${buttonLabel}失败`);
       } finally {
         state.withdrawingSponsorProjectIds = removeId(state.withdrawingSponsorProjectIds, project.id);
       }
@@ -2460,8 +2626,7 @@ const App = {
     function participationRoleForCurrentUser() {
       const roleType = state.user?.profile?.role_type || "";
       if (roleType === "doctor") return "医生";
-      if (roleType === "engineer") return "AI工程师";
-      if (["undergrad_or_below", "master_student", "phd_student"].includes(roleType)) return "学生";
+      if (["undergrad_or_below", "master_student", "phd_student", "engineer"].includes(roleType)) return "学生";
       if (roleType === "phd_or_above") return "大学老师";
       return "学生";
     }
@@ -3009,11 +3174,14 @@ const App = {
       const request = claimType === "paper_first_unit" ? paperClaimRequestForProject(project) : claimRequestForProject(project);
       const label = claimType === "leader" ? "项目负责人认领" : "论文第一单位认领";
       if (isClaimPending(request)) {
+        const paperFirstUnit = claimType === "paper_first_unit";
         return {
           available: false,
-          action: "pending",
+          action: paperFirstUnit ? "withdraw" : "pending",
           reason_code: "own_pending",
-          reason: `你的${label}正在管理员审批中，审批通过后可撤回${label}。`
+          reason: paperFirstUnit ? `你的${label}正在管理员审批中，可撤回${label}。` : `你的${label}正在管理员审批中，审批通过后可撤回${label}。`,
+          own_status: request.status,
+          own_interaction_id: request.id
         };
       }
       if (isClaimApproved(request)) {
@@ -3021,7 +3189,9 @@ const App = {
           available: false,
           action: "withdraw",
           reason_code: "own_approved",
-          reason: `你的${label}已通过，可撤回${label}。`
+          reason: `你的${label}已通过，可撤回${label}。`,
+          own_status: request.status,
+          own_interaction_id: request.id
         };
       }
       const fallbackAvailable = canRecruitProject(project) && !isClaimTypeLocallyClaimed(project, claimType);
@@ -3057,7 +3227,9 @@ const App = {
 
     function showClaimReasonTooltip(event, project, claimType) {
       const action = claimAvailabilityAction(project, claimType);
-      if (!["pending", "unavailable"].includes(action)) {
+      const availability = claimAvailability(project, claimType);
+      const statusHint = claimType === "paper_first_unit" ? claimStatusHint(availability.own_status) : "";
+      if (!statusHint && !["pending", "unavailable"].includes(action)) {
         hideClaimReasonTooltip();
         return;
       }
@@ -3066,7 +3238,7 @@ const App = {
       const maxY = Math.max(12, window.innerHeight - 120);
       state.claimReasonTooltip = {
         visible: true,
-        text: claimUnavailableReason(project, claimType),
+        text: statusHint || claimUnavailableReason(project, claimType),
         x: rect ? Math.min(maxX, Math.max(12, rect.left)) : 24,
         y: rect ? Math.min(maxY, Math.max(12, rect.bottom + 8)) : 120
       };
@@ -3085,6 +3257,12 @@ const App = {
       return ["pending", "unavailable"].includes(claimAvailabilityAction(project, claimType)) ? "true" : "false";
     }
 
+    function claimStatusHint(status) {
+      if (status === "pending") return "审批中";
+      if (status === "approved") return "审批通过";
+      return "";
+    }
+
     function isClaimTypeLocallyClaimed(project, claimType) {
       if (claimType === "leader") return isLeadClaimed(project);
       if (claimType === "paper_first_unit") return isPaperClaimed(project);
@@ -3097,7 +3275,9 @@ const App = {
       const action = claimAvailabilityAction(project, "leader");
       if (action === "pending") return "项目负责人审批中";
       if (action === "withdraw") return "撤回项目负责人认领";
-      if (action === "unavailable") return "暂不认领";
+      if (action === "unavailable") {
+        return claimAvailability(project, "leader").reason_code === "slot_occupied" ? "已被认领" : "认领项目负责人";
+      }
       if (isLeadClaimed(project)) return "项目负责人审批中";
       return "认领项目负责人";
     }
@@ -3106,10 +3286,11 @@ const App = {
       if (isWithdrawingPaperClaim(project)) return "撤回中...";
       if (isSubmittingPaperClaim(project)) return "提交中...";
       const action = claimAvailabilityAction(project, "paper_first_unit");
-      if (action === "pending") return "第一单位认领审批中";
-      if (action === "withdraw") return "撤回论文第一单位认领";
-      if (action === "unavailable") return "暂不认领";
-      if (isPaperClaimed(project)) return "第一单位认领审批中";
+      if (action === "pending" || action === "withdraw") return "撤回认领第一单位";
+      if (action === "unavailable") {
+        return claimAvailability(project, "paper_first_unit").reason_code === "slot_occupied" ? "已被认领" : "认领第一单位";
+      }
+      if (isPaperClaimed(project)) return "撤回认领第一单位";
       return "认领第一单位";
     }
 
@@ -3149,7 +3330,7 @@ const App = {
 
     function paperClaimCanWithdraw(project) {
       const request = paperClaimRequestForProject(project);
-      return request?.claim_type === "paper_first_unit" && isClaimApproved(request);
+      return request?.claim_type === "paper_first_unit" && ["pending", "approved"].includes(request.status);
     }
 
     function isClaimPending(request) {
@@ -3210,7 +3391,7 @@ const App = {
         ...(project.claim_availability || {}),
         [request.claim_type]: {
           available: false,
-          action: request.status === "approved" ? "withdraw" : "pending",
+          action: request.status === "approved" || request.claim_type === "paper_first_unit" ? "withdraw" : "pending",
           own_status: request.status,
           own_interaction_id: request.id,
           reason_code: request.status === "approved" ? "own_approved" : "own_pending",
@@ -3245,6 +3426,7 @@ const App = {
     function claimAvailabilityReason(claimType, status) {
       const label = claimRelationLabel(claimType);
       if (status === "approved") return `你的${label}已通过，可撤回${label}。`;
+      if (claimType === "paper_first_unit") return `你的${label}正在管理员审批中，可撤回${label}。`;
       return `你的${label}正在管理员审批中，审批通过后可撤回${label}。`;
     }
 
@@ -3369,10 +3551,10 @@ const App = {
       if (isWithdrawingSponsor(project)) return "撤回中...";
       if (isSubmittingSponsor(project)) return "提交中...";
       if (isSponsorTypeActive(project, sponsorType)) {
-        return sponsorType === "compute" ? "管理资助算力" : "管理资助劳务";
+        return sponsorType === "compute" ? "撤回资助算力" : "撤回资助劳务";
       }
       if (!canRecruitProject(project)) {
-        return sponsorType === "compute" ? "暂不资助算力" : "暂不资助劳务";
+        return sponsorTypeButtonLabel(sponsorType);
       }
       return sponsorTypeButtonLabel(sponsorType);
     }
@@ -3408,6 +3590,12 @@ const App = {
       return canClickSponsor(project, sponsorType) ? "false" : "true";
     }
 
+    function sponsorStatusHint(request) {
+      if (request?.status === "pending") return "审批中";
+      if (request?.status === "approved") return "审批通过";
+      return "";
+    }
+
     function sponsorContactMembers(groups, sponsorType) {
       const byUid = new Map();
       groups
@@ -3438,6 +3626,19 @@ const App = {
         return;
       }
       try {
+        const currentRequest = sponsorRequestByType(project, sponsorType);
+        const statusHint = sponsorStatusHint(currentRequest);
+        if (currentRequest?.status === "pending") {
+          showContactHoverCard(event, `${sponsorTypeButtonLabel(sponsorType)} · ${statusHint}`, [
+            {
+              uid: `sponsor-${sponsorType}-pending`,
+              name: statusHint,
+              detail: "等待管理员审批",
+              wechat_visible: false
+            }
+          ]);
+          return;
+        }
         const card = state.projectStatusCardCache[project.id] || await api.projectStatusCard(project.id);
         state.projectStatusCardCache = {
           ...state.projectStatusCardCache,
@@ -3445,7 +3646,7 @@ const App = {
         };
         const groups = card?.uid_groups?.groups || [];
         const members = sponsorContactMembers(groups, sponsorType);
-        showContactHoverCard(event, `${sponsorTypeButtonLabel(sponsorType)}者`, members);
+        showContactHoverCard(event, currentRequest?.status === "approved" ? `${sponsorTypeButtonLabel(sponsorType)} · ${statusHint}` : `${sponsorTypeButtonLabel(sponsorType)}者`, members);
       } catch (error) {
         showContactHoverCard(event, `${sponsorTypeButtonLabel(sponsorType)}者`, []);
       }
@@ -4287,11 +4488,42 @@ const App = {
 
     function reviewContextLine(row) {
       if (!row) return "";
-      const uid = row.user?.uid || "未知用户";
+      const applicant = adminApplicantName(row);
+      const email = adminApplicantEmail(row);
+      const organization = adminApplicantOrganization(row);
+      const rank = adminApplicationRankText(row);
+      const time = adminApplicationTimeText(row);
+      const timestamp = adminApplicationTimestampText(row);
       const subtype = row.subtype_label || row.type_label || "申请";
       const status = row.status_label || claimStatusLabel(row.status);
       const review = row.review_comment ? ` · ${row.review_comment}` : "";
-      return `${uid} · ${subtype} · ${status}${review}`;
+      return [rank, time, timestamp, applicant, email, organization, subtype, status].filter(Boolean).join(" · ") + review;
+    }
+
+    function adminApplicantName(item) {
+      return item?.user?.display_name || item?.user?.username || "未命名用户";
+    }
+
+    function adminApplicantEmail(item) {
+      return item?.user?.email || "邮箱未填写";
+    }
+
+    function adminApplicantOrganization(item) {
+      return String(item?.user?.organization || "").trim();
+    }
+
+    function adminApplicationRankText(item) {
+      const rank = Number(item?.application_rank || 0);
+      return rank > 0 ? `第 ${rank} 位申请` : "";
+    }
+
+    function adminApplicationTimeText(item) {
+      return formatAuditTime(item?.created_at);
+    }
+
+    function adminApplicationTimestampText(item) {
+      const timestamp = Number(item?.created_at_timestamp || 0);
+      return timestamp > 0 ? `时间戳：${timestamp}` : "";
     }
 
     async function loadReviewContext(item) {
@@ -4326,7 +4558,7 @@ const App = {
     function reviewModalDescription() {
       const item = state.admin.reviewModal.item;
       if (!item) return "";
-      return `${item.user?.uid || "未知用户"} · ${topicCode(item.project)} · ${item.project?.title || "未命名课题"}`;
+      return [adminApplicantName(item), adminApplicantEmail(item), adminApplicantOrganization(item), topicCode(item.project), item.project?.title || "未命名课题"].filter(Boolean).join(" · ");
     }
 
     function reviewPresetReasons() {
@@ -4383,10 +4615,6 @@ const App = {
       const status = state.admin.reviewModal.status;
       if (!item?.id) return;
       const reviewNote = String(state.admin.reviewModal.review_note || "").trim();
-      if (status === "rejected" && !reviewNote) {
-        state.admin.reviewModal.error = "拒绝申请时必须填写审核意见。";
-        return;
-      }
       state.admin.reviewModal.submitting = true;
       try {
         await api.reviewAdminInteraction(item.type, item.id, { status, review_note: reviewNote });
@@ -4402,8 +4630,24 @@ const App = {
       }
     }
 
-    function reviewInteraction(item, status, event = null) {
-      openReviewModal(item, status, event);
+    async function reviewInteraction(item, status) {
+      if (!can("review_interactions")) return;
+      if (!canReviewInteraction(item)) {
+        showToast("只有待处理申请可以审核");
+        return;
+      }
+      const key = interactionReviewKey(item);
+      state.admin.reviewingInteractionKeys = addUniqueId(state.admin.reviewingInteractionKeys, key);
+      try {
+        await api.reviewAdminInteraction(item.type, item.id, { status });
+        invalidateProjectStatusCard(item.project?.id);
+        showToast(status === "approved" ? "申请已通过" : "申请已拒绝");
+        await Promise.all([loadAdminInteractions({ reset: true }), loadDashboard().catch(() => null)]);
+      } catch (error) {
+        showToast(error.message || "审核失败");
+      } finally {
+        state.admin.reviewingInteractionKeys = removeId(state.admin.reviewingInteractionKeys, key);
+      }
     }
 
     async function loadAdminTasks({ reset = false } = {}) {
@@ -5168,7 +5412,13 @@ const App = {
     }
 
     function ensureLogin() {
-      if (state.user) return true;
+      if (state.user) {
+        if (requiresProfileCompletion()) {
+          routeToRequiredProfileCompletion();
+          return false;
+        }
+        return true;
+      }
       showToast("请先登录后再操作");
       navigate("login");
       return false;
@@ -5307,6 +5557,7 @@ const App = {
         errors.email = ["请输入有效的邮箱地址。"];
       }
       if (!form.role_type) errors.role_type = ["请选择身份。"];
+      if (!String(form.contact_wechat || "").trim()) errors.contact_wechat = ["请填写微信联系方式。"];
       if (!form.password1) {
         errors.password1 = ["请输入密码。"];
       } else if (form.password1.length < 8) {
@@ -5317,6 +5568,14 @@ const App = {
       } else if (form.password1 && form.password1 !== form.password2) {
         errors.password2 = ["两次输入的密码不一致。"];
       }
+      return errors;
+    }
+
+    function validateRequiredProfileForm() {
+      const form = state.forms.profile;
+      const errors = {};
+      if (!form.role_type || form.role_type === "other") errors.role_type = ["请选择身份。"];
+      if (!String(form.contact_wechat || "").trim()) errors.contact_wechat = ["请填写微信联系方式。"];
       return errors;
     }
 
@@ -5424,6 +5683,16 @@ const App = {
       restoreLastModalTrigger();
     }
 
+    function openAdminContactModal(trigger = null) {
+      state.adminContactModalOpen = true;
+      openModalWithFocus(adminContactModalRef, trigger);
+    }
+
+    function closeAdminContactModal() {
+      state.adminContactModalOpen = false;
+      restoreLastModalTrigger();
+    }
+
     function toggleReleaseVersion(version) {
       state.expandedReleaseVersions = state.expandedReleaseVersions.includes(version)
         ? state.expandedReleaseVersions.filter((item) => item !== version)
@@ -5464,6 +5733,7 @@ const App = {
       platformStats,
       sidebarQrEntries,
       faqQrEntries,
+      adminContactQrEntry,
       authorshipIntentOptions,
       sidebarQrImageSrc,
       sidebarQrAlt,
@@ -5489,6 +5759,7 @@ const App = {
       sponsorModalRef,
       reviewModalRef,
       releaseModalRef,
+      adminContactModalRef,
       myProjectFormRef,
       adminProjectFormRef,
       adminThemeFormRef,
@@ -5496,6 +5767,7 @@ const App = {
       taskProjectDetailRef,
       trapModalFocus,
       can,
+      requiresProfileCompletion,
       navigate,
       applyFilters,
       selectTheme,
@@ -5533,12 +5805,15 @@ const App = {
       cancelContactHoverCardHide,
       hideContactHoverCard,
       canReviewInteraction,
+      isReviewingInteraction,
       openProfileMenu,
       openProfileMenuFromTrigger,
       scheduleCloseProfileMenu,
       closeProfileMenu,
       openReleaseModal,
       closeReleaseModal,
+      openAdminContactModal,
+      closeAdminContactModal,
       toggleReleaseVersion,
       isReleaseVersionExpanded,
       releaseSectionLabel,
@@ -5571,6 +5846,7 @@ const App = {
       paperClaimButtonLabel,
       canClickPaperClaim,
       openSponsorModal,
+      submitSponsorAction,
       closeSponsorModal,
       submitSponsorModal,
       withdrawSponsorRequest,
@@ -5677,6 +5953,11 @@ const App = {
       reviewInteraction,
       adminInteractionSummary,
       adminSponsorGroupSummary,
+      adminApplicantName,
+      adminApplicantEmail,
+      adminApplicantOrganization,
+      adminApplicationRankText,
+      adminApplicationTimeText,
       reviewModalTitle,
       reviewModalDescription,
       reviewContextSummary,
@@ -5736,6 +6017,8 @@ const App = {
       projectStartupLabel,
       projectStartupText,
       projectStartupReady,
+      projectIsActive,
+      projectDeliveryText,
       projectDocuments,
       primaryProjectDocument,
       projectPdfHref,
@@ -5773,11 +6056,12 @@ const App = {
             class="nav-item"
             :class="{ active: activeView === item.name || (item.name === 'home' && activeView === 'projects') }"
             type="button"
-            @click="navigate(item.name)"
+            @click="item.name === 'contactAdmin' ? openAdminContactModal($event.currentTarget) : navigate(item.name)"
           >
             <span class="material-symbols-rounded" style="font-size: 20px;" v-if="item.name === 'home'" aria-hidden="true">library_books</span>
             <span class="material-symbols-rounded" style="font-size: 20px;" v-if="item.name === 'faq'" aria-hidden="true">help</span>
             <span class="material-symbols-rounded" style="font-size: 20px;" v-if="item.name === 'dashboard'" aria-hidden="true">space_dashboard</span>
+            <span class="material-symbols-rounded" style="font-size: 20px;" v-if="item.name === 'contactAdmin'" aria-hidden="true">support_agent</span>
             <span class="material-symbols-rounded" style="font-size: 20px;" v-if="item.name === 'favorites'" aria-hidden="true">bookmark</span>
             <span class="material-symbols-rounded" style="font-size: 20px;" v-if="item.name === 'admin'" aria-hidden="true">settings</span>
             {{ item.label }}
@@ -5957,7 +6241,7 @@ const App = {
                 :key="project.id"
                 :data-project-id="project.id"
                 data-testid="project-card"
-                :class="['project-card project-list-card project-catalog-card', { 'project-card--self-related': hasSelfRelation(project) }]"
+                :class="['project-card project-list-card project-catalog-card', { 'project-card--self-related': hasSelfRelation(project), 'project-card--active': projectIsActive(project) }]"
               >
                 <span class="project-card-hover-strip" data-testid="project-status-strip" aria-hidden="true"></span>
                 <span v-if="primarySelfRelationLabel(project)" class="self-relation-corner" data-testid="relation-corner-ribbon">{{ primarySelfRelationLabel(project) }}</span>
@@ -5990,6 +6274,22 @@ const App = {
                   <h3>
                     <a class="project-title-link" data-testid="project-title-link" :href="projectDetailHref(project)" @click.prevent="navigate('project', { id: project.id })">{{ projectCardTitle(project) }}</a>
                   </h3>
+                  <div class="project-card-compact-links" aria-label="课题快捷入口">
+                    <a
+                      class="ghost-button project-discussion-link"
+                      :href="projectDiscussionHref(project)"
+                      @click.stop.prevent="navigate('projectDiscussion', { id: project.id })"
+                    >
+                      交流区
+                    </a>
+                    <a
+                      class="ghost-button project-progress-link"
+                      :href="projectDetailHref(project)"
+                      @click.stop.prevent="navigate('project', { id: project.id })"
+                    >
+                      项目进度
+                    </a>
+                  </div>
                   <div class="project-expanded-detail">
                     <section>
                       <h4>摘要</h4>
@@ -6050,6 +6350,9 @@ const App = {
                   <div class="project-status-row project-startup-status" :class="{ ready: projectStartupReady(project) }">
                     <strong>启动</strong><span>{{ projectStartupText(project) }}</span>
                   </div>
+                  <div v-if="projectIsActive(project)" class="project-status-row project-delivery-status">
+                    <strong>交付</strong><span>{{ projectDeliveryText(project) }}</span>
+                  </div>
                 </div>
                 <div class="project-card-footer">
                   <div class="card-actions project-interaction-actions">
@@ -6073,11 +6376,11 @@ const App = {
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">workspace_premium</span>
                       <span>{{ paperClaimButtonLabel(project) }}</span>
                     </button>
-                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'compute'), 'is-disabled': !canClickSponsor(project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'compute')" :title="sponsorButtonDisabledReason(project, 'compute')" aria-controls="sponsor-popover" :aria-expanded="state.sponsorModal.open && state.sponsorModal.project?.id === project.id && state.forms.sponsor.sponsor_type === 'compute' ? 'true' : 'false'" @mouseenter="showSponsorContactCard($event, project, 'compute')" @focus="showSponsorContactCard($event, project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="openSponsorModal(project, 'compute', $event)">
+                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'compute'), 'is-disabled': !canClickSponsor(project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'compute')" :title="sponsorButtonDisabledReason(project, 'compute')" @mouseenter="showSponsorContactCard($event, project, 'compute')" @focus="showSponsorContactCard($event, project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="submitSponsorAction(project, 'compute', $event)">
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                       <span>{{ sponsorButtonLabel(project, 'compute') }}</span>
                     </button>
-                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'labor_fee'), 'is-disabled': !canClickSponsor(project, 'labor_fee') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'labor_fee')" :title="sponsorButtonDisabledReason(project, 'labor_fee')" aria-controls="sponsor-popover" :aria-expanded="state.sponsorModal.open && state.sponsorModal.project?.id === project.id && state.forms.sponsor.sponsor_type === 'labor_fee' ? 'true' : 'false'" @mouseenter="showSponsorContactCard($event, project, 'labor_fee')" @focus="showSponsorContactCard($event, project, 'labor_fee')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="openSponsorModal(project, 'labor_fee', $event)">
+                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'labor_fee'), 'is-disabled': !canClickSponsor(project, 'labor_fee') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'labor_fee')" :title="sponsorButtonDisabledReason(project, 'labor_fee')" @mouseenter="showSponsorContactCard($event, project, 'labor_fee')" @focus="showSponsorContactCard($event, project, 'labor_fee')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="submitSponsorAction(project, 'labor_fee', $event)">
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                       <span>{{ sponsorButtonLabel(project, 'labor_fee') }}</span>
                     </button>
@@ -6196,11 +6499,11 @@ const App = {
                   <span class="material-symbols-rounded interaction-icon" aria-hidden="true">workspace_premium</span>
                   <span>{{ paperClaimButtonLabel(state.projectProgress.project) }}</span>
                 </button>
-                <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', state.projectProgress.project, 'compute'), 'is-disabled': !canClickSponsor(state.projectProgress.project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(state.projectProgress.project, 'compute')" :title="sponsorButtonDisabledReason(state.projectProgress.project, 'compute')" aria-controls="sponsor-popover" :aria-expanded="state.sponsorModal.open && state.sponsorModal.project?.id === state.projectProgress.project.id && state.forms.sponsor.sponsor_type === 'compute' ? 'true' : 'false'" @mouseenter="showSponsorContactCard($event, state.projectProgress.project, 'compute')" @focus="showSponsorContactCard($event, state.projectProgress.project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click="openSponsorModal(state.projectProgress.project, 'compute', $event)">
+                <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', state.projectProgress.project, 'compute'), 'is-disabled': !canClickSponsor(state.projectProgress.project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(state.projectProgress.project, 'compute')" :title="sponsorButtonDisabledReason(state.projectProgress.project, 'compute')" @mouseenter="showSponsorContactCard($event, state.projectProgress.project, 'compute')" @focus="showSponsorContactCard($event, state.projectProgress.project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click="submitSponsorAction(state.projectProgress.project, 'compute', $event)">
                   <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                   <span>{{ sponsorButtonLabel(state.projectProgress.project, 'compute') }}</span>
                 </button>
-                <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', state.projectProgress.project, 'labor_fee'), 'is-disabled': !canClickSponsor(state.projectProgress.project, 'labor_fee') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(state.projectProgress.project, 'labor_fee')" :title="sponsorButtonDisabledReason(state.projectProgress.project, 'labor_fee')" aria-controls="sponsor-popover" :aria-expanded="state.sponsorModal.open && state.sponsorModal.project?.id === state.projectProgress.project.id && state.forms.sponsor.sponsor_type === 'labor_fee' ? 'true' : 'false'" @mouseenter="showSponsorContactCard($event, state.projectProgress.project, 'labor_fee')" @focus="showSponsorContactCard($event, state.projectProgress.project, 'labor_fee')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click="openSponsorModal(state.projectProgress.project, 'labor_fee', $event)">
+                <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', state.projectProgress.project, 'labor_fee'), 'is-disabled': !canClickSponsor(state.projectProgress.project, 'labor_fee') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(state.projectProgress.project, 'labor_fee')" :title="sponsorButtonDisabledReason(state.projectProgress.project, 'labor_fee')" @mouseenter="showSponsorContactCard($event, state.projectProgress.project, 'labor_fee')" @focus="showSponsorContactCard($event, state.projectProgress.project, 'labor_fee')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click="submitSponsorAction(state.projectProgress.project, 'labor_fee', $event)">
                   <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                   <span>{{ sponsorButtonLabel(state.projectProgress.project, 'labor_fee') }}</span>
                 </button>
@@ -6212,6 +6515,7 @@ const App = {
                     <span>{{ state.projectProgress.project.stage_label }}</span>
                     <span>{{ projectFundingLabel(state.projectProgress.project) }}</span>
                     <span>{{ projectStartupLabel(state.projectProgress.project) }}</span>
+                    <span v-if="projectIsActive(state.projectProgress.project)">交付日期 {{ projectDeliveryText(state.projectProgress.project) }}</span>
                   </div>
                   <h2>课题进展</h2>
                   <p>{{ state.projectProgress.progressText || '暂无公开进度说明。' }}</p>
@@ -6308,6 +6612,7 @@ const App = {
                     <span>{{ state.projectProgress.project.stage_label }}</span>
                     <span>{{ projectFundingLabel(state.projectProgress.project) }}</span>
                     <span>{{ projectStartupLabel(state.projectProgress.project) }}</span>
+                    <span v-if="projectIsActive(state.projectProgress.project)">交付日期 {{ projectDeliveryText(state.projectProgress.project) }}</span>
                   </div>
                   <h2>课题协作讨论</h2>
                   <p>围绕需求、数据、分工、联系方式和推进事项持续沟通。</p>
@@ -6401,7 +6706,7 @@ const App = {
               <button type="button" :class="{ active: state.workspaceTab === 'profile' }" @click="setWorkspaceTab('profile')">个人资料</button>
             </div>
 
-            <template v-if="state.dashboard">
+            <template v-if="state.dashboard || state.workspaceTab === 'profile'">
               <section v-if="state.workspaceTab === 'overview'" class="workspace-panel">
                 <div class="dashboard-grid admin-overview-grid workspace-overview-grid">
                   <button
@@ -6489,7 +6794,7 @@ const App = {
 
               <section v-else-if="state.workspaceTab === 'interactions'" class="workspace-panel">
                 <div v-if="myProjectTasks.length" class="my-task-list">
-                  <article class="my-task-card" v-for="task in myProjectTasks" :key="task.project.id">
+                  <article class="my-task-card" v-for="task in myProjectTasks" :key="task.project.id" data-testid="my-task-card">
                     <div class="my-task-main">
                       <div class="my-task-title-row">
                         <span class="eyebrow">课题情况</span>
@@ -6623,15 +6928,17 @@ const App = {
                 </article>
               </section>
 
-              <section v-else class="workspace-panel">
+              <section v-else-if="state.workspaceTab === 'profile'" class="workspace-panel" data-testid="profile-panel">
                 <article class="content-panel">
                   <h2>个人资料</h2>
+                  <p v-if="requiresProfileCompletion()" class="form-note warning-note">请先完善身份和微信联系方式，再使用点赞、参与、认领、资助等协作功能。</p>
                   <form class="stack-form" @submit.prevent="saveProfile">
                     <div class="form-grid">
                       <label><span>昵称</span><input v-model="state.forms.profile.display_name" type="text" /></label>
                       <label><span>对外显示姓名</span><input v-model="state.forms.profile.real_name" type="text" /></label>
-                      <label><span>身份</span>
-                        <select v-model="state.forms.profile.role_type">
+                      <label><span>身份 <em aria-hidden="true">*</em></span>
+                        <select v-model="state.forms.profile.role_type" required>
+                          <option value="" disabled>请选择身份</option>
                           <option v-for="role in state.meta.profile_roles" :key="role.value" :value="role.value">{{ role.label }}</option>
                         </select>
                       </label>
@@ -6640,7 +6947,7 @@ const App = {
                     <div class="form-grid">
                       <label><span>职称/年级</span><input v-model="state.forms.profile.title" type="text" /></label>
                       <label><span>联系邮箱</span><input v-model="state.forms.profile.contact_email" type="email" /></label>
-                      <label><span>微信</span><input v-model="state.forms.profile.contact_wechat" type="text" /></label>
+                      <label><span>微信 <em aria-hidden="true">*</em></span><input v-model="state.forms.profile.contact_wechat" type="text" required /></label>
                       <label><span>每周可投入小时</span><input v-model.number="state.forms.profile.available_hours_per_week" type="number" min="0" /></label>
                     </div>
                     <label><span>研究兴趣</span><textarea v-model="state.forms.profile.research_interests"></textarea></label>
@@ -6649,6 +6956,10 @@ const App = {
                     <button class="primary-button" type="submit">保存资料</button>
                   </form>
                 </article>
+              </section>
+              <section v-else class="empty-state">
+                <h2>正在读取个人中心</h2>
+                <p>资料入口可以直接打开，其他列表稍后刷新。</p>
               </section>
             </template>
           </section>
@@ -6666,7 +6977,7 @@ const App = {
                 v-for="project in favoriteProjects"
                 :key="project.id"
                 :data-project-id="project.id"
-                class="project-card project-list-card"
+                :class="['project-card project-list-card', { 'project-card--active': projectIsActive(project) }]"
               >
                 <span class="project-card-hover-strip" aria-hidden="true"></span>
                 <div class="project-list-main">
@@ -6739,6 +7050,9 @@ const App = {
                   <div class="project-status-row project-startup-status" :class="{ ready: projectStartupReady(project) }">
                     <strong>启动</strong><span>{{ projectStartupText(project) }}</span>
                   </div>
+                  <div v-if="projectIsActive(project)" class="project-status-row project-delivery-status">
+                    <strong>交付</strong><span>{{ projectDeliveryText(project) }}</span>
+                  </div>
                 </div>
                 <div class="project-card-footer">
                   <div class="card-actions project-interaction-actions">
@@ -6762,11 +7076,11 @@ const App = {
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">workspace_premium</span>
                       <span>{{ paperClaimButtonLabel(project) }}</span>
                     </button>
-                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'compute'), 'is-disabled': !canClickSponsor(project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'compute')" :title="sponsorButtonDisabledReason(project, 'compute')" aria-controls="sponsor-popover" :aria-expanded="state.sponsorModal.open && state.sponsorModal.project?.id === project.id && state.forms.sponsor.sponsor_type === 'compute' ? 'true' : 'false'" @mouseenter="showSponsorContactCard($event, project, 'compute')" @focus="showSponsorContactCard($event, project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="openSponsorModal(project, 'compute', $event)">
+                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'compute'), 'is-disabled': !canClickSponsor(project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'compute')" :title="sponsorButtonDisabledReason(project, 'compute')" @mouseenter="showSponsorContactCard($event, project, 'compute')" @focus="showSponsorContactCard($event, project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="submitSponsorAction(project, 'compute', $event)">
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                       <span>{{ sponsorButtonLabel(project, 'compute') }}</span>
                     </button>
-                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'labor_fee'), 'is-disabled': !canClickSponsor(project, 'labor_fee') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'labor_fee')" :title="sponsorButtonDisabledReason(project, 'labor_fee')" aria-controls="sponsor-popover" :aria-expanded="state.sponsorModal.open && state.sponsorModal.project?.id === project.id && state.forms.sponsor.sponsor_type === 'labor_fee' ? 'true' : 'false'" @mouseenter="showSponsorContactCard($event, project, 'labor_fee')" @focus="showSponsorContactCard($event, project, 'labor_fee')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="openSponsorModal(project, 'labor_fee', $event)">
+                    <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'labor_fee'), 'is-disabled': !canClickSponsor(project, 'labor_fee') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'labor_fee')" :title="sponsorButtonDisabledReason(project, 'labor_fee')" @mouseenter="showSponsorContactCard($event, project, 'labor_fee')" @focus="showSponsorContactCard($event, project, 'labor_fee')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="submitSponsorAction(project, 'labor_fee', $event)">
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                       <span>{{ sponsorButtonLabel(project, 'labor_fee') }}</span>
                     </button>
@@ -6841,7 +7155,7 @@ const App = {
                 <div class="collaboration-management-head">
                   <div>
                     <h2>申请审批</h2>
-                    <p>普通参与自动通过；论文第一单位、项目负责人和资助意向由管理员审批，审核意见会返回给申请人。</p>
+                    <p>普通参与自动通过；论文第一单位、项目负责人和资助意向由管理员直接审批。</p>
                   </div>
                 </div>
                 <div class="collaboration-grid single-column">
@@ -6865,39 +7179,41 @@ const App = {
                         <option value="rejected">已拒绝</option>
                         <option value="withdrawn">已撤回</option>
                       </select>
-                      <input v-model="state.admin.interactionFilters.q" type="search" placeholder="搜索课题、用户或 UID" @keyup.enter="loadAdminInteractions({ reset: true })" />
+                      <input v-model="state.admin.interactionFilters.q" type="search" placeholder="搜索课题、用户名、邮箱或机构" @keyup.enter="loadAdminInteractions({ reset: true })" />
                       <button class="ghost-button" type="button" @click="loadAdminInteractions({ reset: true })">查询</button>
                     </div>
                     <div class="admin-table interaction-table">
                       <div class="admin-table-head">
-                        <span>申请</span><span>用户 UID</span><span>类型</span><span>状态</span><span>操作</span>
+                        <span>申请</span><span>申请人</span><span>类型</span><span>申请时间 / 排名</span><span>状态</span><span>操作</span>
                       </div>
                       <div class="admin-table-row" v-for="item in adminInteractionRows" :key="item.key || item.type + '-' + item.id" :class="{ 'sponsor-intent-group': item.isSponsorGroup }" :data-testid="item.isSponsorGroup ? 'admin-sponsor-group' : null">
                         <template v-if="item.isSponsorGroup">
                           <span><strong>{{ item.project.title }}</strong><small>{{ adminSponsorGroupSummary(item) }}</small></span>
-                          <span>{{ item.user.uid }}</span>
+                          <span class="admin-applicant-cell"><strong>{{ adminApplicantName(item) }}</strong><small>{{ adminApplicantEmail(item) }}</small><small v-if="adminApplicantOrganization(item)">{{ adminApplicantOrganization(item) }}</small></span>
                           <span>资助意向 · {{ item.items.length }} 项</span>
+                          <span><strong>{{ adminApplicationTimeText(item.items[0]) }}</strong><small>{{ item.items.length }} 项资助</small></span>
                           <span>{{ item.status_label }}</span>
                           <span class="sponsor-intent-items">
                             <span v-for="child in item.items" :key="child.id" class="sponsor-intent-item">
                               <strong>{{ child.subtype_label }}</strong>
                               <small>{{ child.status_label }}{{ child.review_comment ? ' · ' + child.review_comment : '' }}</small>
                               <span class="button-row" v-if="canReviewInteraction(child)">
-                                <button class="ghost-button" type="button" @click="reviewInteraction(child, 'approved', $event)">通过</button>
-                                <button class="ghost-button danger" type="button" @click="reviewInteraction(child, 'rejected', $event)">拒绝</button>
+                                <button class="ghost-button" type="button" :disabled="isReviewingInteraction(child)" @click="reviewInteraction(child, 'approved')">{{ isReviewingInteraction(child) ? '处理中' : '通过' }}</button>
+                                <button class="ghost-button danger" type="button" :disabled="isReviewingInteraction(child)" @click="reviewInteraction(child, 'rejected')">不通过</button>
                               </span>
                             </span>
                           </span>
                         </template>
                         <template v-else>
                           <span><strong>{{ item.project.title }}</strong><small>{{ adminInteractionSummary(item) }}</small></span>
-                          <span>{{ item.user.uid }}</span>
+                          <span class="admin-applicant-cell"><strong>{{ adminApplicantName(item) }}</strong><small>{{ adminApplicantEmail(item) }}</small><small v-if="adminApplicantOrganization(item)">{{ adminApplicantOrganization(item) }}</small></span>
                           <span>{{ item.type_label }} · {{ item.subtype_label }}</span>
+                          <span><strong>{{ adminApplicationTimeText(item) }}</strong><small>{{ adminApplicationRankText(item) || '无排名' }}</small></span>
                           <span>{{ item.status_label }}</span>
                           <span class="button-row">
                             <template v-if="canReviewInteraction(item)">
-                              <button class="ghost-button" type="button" @click="reviewInteraction(item, 'approved', $event)">通过</button>
-                              <button class="ghost-button danger" type="button" @click="reviewInteraction(item, 'rejected', $event)">拒绝</button>
+                              <button class="ghost-button" type="button" :disabled="isReviewingInteraction(item)" @click="reviewInteraction(item, 'approved')">{{ isReviewingInteraction(item) ? '处理中' : '通过' }}</button>
+                              <button class="ghost-button danger" type="button" :disabled="isReviewingInteraction(item)" @click="reviewInteraction(item, 'rejected')">不通过</button>
                             </template>
                             <small v-else>已处理</small>
                           </span>
@@ -6945,7 +7261,7 @@ const App = {
                 <div class="panel-title-row">
                   <div>
                     <h2>系统入口</h2>
-                    <p>管理员可上传或更新常见问答底部二维码，未上传的二维码不会公开展示。</p>
+                    <p>管理员可上传或更新联系管理员/社区二维码；公开端“联系管理员”弹窗使用管理员二维码。</p>
                   </div>
                   <button class="ghost-button" type="button" :disabled="state.admin.loadingSidebarQrs" @click="loadSidebarQrs">
                     {{ state.admin.loadingSidebarQrs ? '正在刷新...' : '刷新' }}
@@ -7628,10 +7944,29 @@ const App = {
                   :aria-describedby="describedBy('register', 'registerErrors', 'role_type')"
                   @change="clearFieldError('registerErrors', 'role_type')"
                 >
+                  <option value="" disabled>请选择身份</option>
                   <option v-for="role in state.meta.profile_roles" :key="role.value" :value="role.value">{{ role.label }}</option>
                 </select>
                 <div v-if="hasFieldError('registerErrors', 'role_type')" :id="fieldErrorId('register', 'role_type')" class="field-error" role="alert">
                   <p v-for="message in fieldErrors('registerErrors', 'role_type')" :key="message">{{ message }}</p>
+                </div>
+              </label>
+              <label for="register-wechat" :class="{ 'has-error': hasFieldError('registerErrors', 'contact_wechat') }">
+                <span>微信 <em aria-hidden="true">*</em></span>
+                <input
+                  id="register-wechat"
+                  v-model="state.forms.register.contact_wechat"
+                  name="contact_wechat"
+                  type="text"
+                  placeholder="微信号"
+                  autocomplete="off"
+                  required
+                  :aria-invalid="hasFieldError('registerErrors', 'contact_wechat') ? 'true' : 'false'"
+                  :aria-describedby="describedBy('register', 'registerErrors', 'contact_wechat')"
+                  @input="clearFieldError('registerErrors', 'contact_wechat')"
+                />
+                <div v-if="hasFieldError('registerErrors', 'contact_wechat')" :id="fieldErrorId('register', 'contact_wechat')" class="field-error" role="alert">
+                  <p v-for="message in fieldErrors('registerErrors', 'contact_wechat')" :key="message">{{ message }}</p>
                 </div>
               </label>
               <label for="register-password1" :class="{ 'has-error': hasFieldError('registerErrors', 'password1') }">
@@ -7758,15 +8093,15 @@ const App = {
             <form class="stacked-form" @submit.prevent="submitPaperClaimModal">
               <p v-if="state.forms.paperClaim.previous_review_comment" class="form-note warning-note">上次审核意见：{{ state.forms.paperClaim.previous_review_comment }}</p>
               <label>
-                <span>拟认领第一单位</span>
-                <input v-model="state.forms.paperClaim.claimed_unit_name" type="text" maxlength="100" aria-required="true" placeholder="中山大学附属第一医院" />
+                <span>拟认领第一单位（可选）</span>
+                <input v-model="state.forms.paperClaim.claimed_unit_name" type="text" maxlength="100" placeholder="留空则使用个人资料单位" />
               </label>
               <label>
                 <span>申请说明</span>
                 <textarea v-model="state.forms.paperClaim.message" rows="3" maxlength="500" placeholder="可补充第一单位认领依据、已有资源或协作承诺"></textarea>
               </label>
               <p v-if="state.forms.paperClaim.error" class="form-error">{{ state.forms.paperClaim.error }}</p>
-              <p class="form-note">请填写论文第一单位的完整机构名称，提交后由管理员审核，审核意见会返回给你。待审核不代表已获得第一单位资格；最终署名仍按项目结束时的贡献和平台规则确认。</p>
+              <p class="form-note">提交后由管理员审核，留空时系统会使用个人资料中的单位；资料单位为空时展示为未填写。待审核不代表已获得第一单位资格；最终署名仍按项目结束时的贡献和平台规则确认。</p>
               <div class="modal-actions">
                 <button class="ghost-button" type="button" @click="closePaperClaimModal">取消</button>
                 <button class="primary-button" type="submit" :disabled="state.paperClaimModal.submitting">
@@ -7851,13 +8186,13 @@ const App = {
               </div>
               <label>
                 <span>{{ state.admin.reviewModal.status === 'rejected' ? '拒绝原因 / 审核意见' : '审核意见' }}</span>
-                <textarea v-model="state.admin.reviewModal.review_note" rows="4" maxlength="500" :placeholder="state.admin.reviewModal.status === 'rejected' ? '请说明拒绝原因，方便申请人修正后重新提交' : '可填写通过说明，默认审核通过'"></textarea>
+                <textarea v-model="state.admin.reviewModal.review_note" rows="4" maxlength="500" :placeholder="state.admin.reviewModal.status === 'rejected' ? '可选填写不通过说明' : '可填写通过说明，默认审核通过'"></textarea>
               </label>
               <p v-if="state.admin.reviewModal.error" class="form-error">{{ state.admin.reviewModal.error }}</p>
               <div class="modal-actions">
                 <button class="ghost-button" type="button" @click="closeReviewModal">取消</button>
                 <button class="primary-button" type="submit" :disabled="state.admin.reviewModal.submitting">
-                  {{ state.admin.reviewModal.submitting ? '提交中' : (state.admin.reviewModal.status === 'approved' ? '确认通过' : '确认拒绝') }}
+                  {{ state.admin.reviewModal.submitting ? '提交中' : (state.admin.reviewModal.status === 'approved' ? '确认通过' : '确认不通过') }}
                 </button>
               </div>
             </form>
@@ -7899,6 +8234,22 @@ const App = {
                   </div>
                 </div>
               </div>
+            </div>
+          </section>
+        </div>
+
+        <div v-if="state.adminContactModalOpen" class="admin-contact-modal-backdrop" @click.self="closeAdminContactModal">
+          <section ref="adminContactModalRef" class="admin-contact-modal" role="dialog" aria-modal="true" aria-label="联系管理员" tabindex="-1" @keydown="trapModalFocus($event, adminContactModalRef)">
+            <header class="admin-contact-modal-header">
+              <div>
+                <span class="eyebrow">联系管理员</span>
+                <h2>数据清洗、项目合作、认领第一单位，请联系管理员</h2>
+              </div>
+              <button class="ghost-button" type="button" @click="closeAdminContactModal">关闭</button>
+            </header>
+            <div class="admin-contact-qr-frame">
+              <img v-if="adminContactQrEntry && sidebarQrImageSrc(adminContactQrEntry)" :src="sidebarQrImageSrc(adminContactQrEntry)" :alt="sidebarQrAlt(adminContactQrEntry)" />
+              <p v-else>管理员二维码暂未上传。</p>
             </div>
           </section>
         </div>
@@ -8259,7 +8610,7 @@ function emptyProfileForm() {
   return {
     display_name: "",
     real_name: "",
-    role_type: "undergrad_or_below",
+    role_type: "",
     organization: "",
     title: "",
     research_interests: "",
@@ -8710,11 +9061,31 @@ function projectStartupLabel(project) {
 }
 
 function projectStartupText(project) {
+  if (projectStageValue(project) === "active") return "项目已启动，进入交付推进阶段";
   if (projectStartupReady(project)) return "最低团队已满足，并已获资助，具备管理员推进判断条件";
   const missing = [];
   if (!projectTeamReady(project)) missing.push("成员未达最低要求");
   if (!projectFundingReady(project)) missing.push("待资助");
   return `待启动：${missing.join("，")}`;
+}
+
+function projectIsActive(project) {
+  return projectStageValue(project) === "active";
+}
+
+function formatProjectDate(value) {
+  if (!value) return "";
+  const date = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleDateString("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric"
+  });
+}
+
+function projectDeliveryText(project) {
+  return project?.delivery_due_date ? formatProjectDate(project.delivery_due_date) : "待管理员确认";
 }
 
 function projectDocuments(project) {
@@ -8767,14 +9138,19 @@ function contactHoverPosition(event) {
   const cardHeight = Math.min(320, Math.max(160, window.innerHeight - 24));
   const maxX = Math.max(12, window.innerWidth - cardWidth - 12);
   const maxY = Math.max(12, window.innerHeight - cardHeight - 12);
+  const availableBelow = Math.max(0, window.innerHeight - rect.bottom - 20);
+  const availableAbove = Math.max(0, rect.top - 20);
+  const opensAbove = availableBelow < Math.min(cardHeight, 180) && availableAbove > availableBelow;
+  const preferredY = opensAbove ? rect.top - cardHeight - 8 : rect.bottom + 8;
   return {
     x: Math.round(Math.min(maxX, Math.max(12, rect.left))),
-    y: Math.round(Math.min(maxY, Math.max(12, rect.bottom + 8)))
+    y: Math.round(Math.min(maxY, Math.max(12, preferredY)))
   };
 }
 
 function showContactHoverCard(event, title, members = []) {
   cancelContactHoverCardHide();
+  const trigger = event?.currentTarget || null;
   const position = contactHoverPosition(event);
   state.contactHoverCard = {
     visible: true,
@@ -8783,6 +9159,34 @@ function showContactHoverCard(event, title, members = []) {
     title,
     members: members.filter(Boolean)
   };
+  nextTick(() => {
+    if (!state.contactHoverCard.visible || !trigger?.getBoundingClientRect || typeof document === "undefined") return;
+    const card = document.querySelector("[data-testid='floating-contact-card']");
+    if (!card?.getBoundingClientRect) return;
+    const cardRect = card.getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || cardRect.right + 12;
+    const viewportHeight = window.innerHeight || cardRect.bottom + 12;
+    const edge = 12;
+    const gap = 8;
+    const overlapsTrigger = !(
+      cardRect.right <= triggerRect.left
+      || triggerRect.right <= cardRect.left
+      || cardRect.bottom <= triggerRect.top
+      || triggerRect.bottom <= cardRect.top
+    );
+    let nextX = clampNumber(cardRect.left, edge, viewportWidth - cardRect.width - edge);
+    let nextY = clampNumber(cardRect.top, edge, viewportHeight - cardRect.height - edge);
+    if (overlapsTrigger) {
+      if (triggerRect.top - cardRect.height - gap >= edge) {
+        nextY = triggerRect.top - cardRect.height - gap;
+      } else if (triggerRect.bottom + cardRect.height + gap <= viewportHeight - edge) {
+        nextY = triggerRect.bottom + gap;
+      }
+    }
+    state.contactHoverCard.x = Math.round(nextX);
+    state.contactHoverCard.y = Math.round(nextY);
+  });
 }
 
 function showProjectCreatorContactCard(event, project) {

@@ -58,6 +58,14 @@ class RoleType(models.TextChoices):
     OTHER = "other", "其他"
 
 
+STUDENT_TEAM_ROLE_TYPES = {
+    RoleType.UNDERGRAD_OR_BELOW,
+    RoleType.MASTER_STUDENT,
+    RoleType.PHD_STUDENT,
+    RoleType.ENGINEER,
+}
+
+
 PUBLIC_ROLE_CHOICES = [
     (RoleType.DOCTOR, RoleType.DOCTOR.label),
     (RoleType.UNDERGRAD_OR_BELOW, RoleType.UNDERGRAD_OR_BELOW.label),
@@ -100,6 +108,19 @@ def participation_project_limit_for_role(role_type):
     if normalized_role in {RoleType.PHD_STUDENT, RoleType.PHD_OR_ABOVE}:
         return 4
     return 2
+
+
+def required_profile_missing_fields(profile):
+    missing = []
+    if not normalize_public_role(getattr(profile, "role_type", "")):
+        missing.append("role_type")
+    if not str(getattr(profile, "contact_wechat", "") or "").strip():
+        missing.append("contact_wechat")
+    return missing
+
+
+def profile_required_for_services_ready(profile):
+    return not required_profile_missing_fields(profile)
 
 
 class UserProfile(models.Model):

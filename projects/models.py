@@ -74,6 +74,8 @@ class Project(models.Model):
     theme = models.ForeignKey(Theme, on_delete=models.SET_NULL, null=True, blank=True, related_name="projects")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="uploaded_projects")
     stage = models.CharField(max_length=32, choices=ProjectStage.choices, default=ProjectStage.DRAFT)
+    started_at = models.DateField(null=True, blank=True)
+    delivery_due_date = models.DateField(null=True, blank=True)
     source_payload = models.JSONField(default=dict, blank=True)
     is_public = models.BooleanField(default=False)
     imported_at = models.DateTimeField(null=True, blank=True)
@@ -98,7 +100,7 @@ class Project(models.Model):
 
     @property
     def team_status(self):
-        from accounts.models import PLATFORM_ADMIN_UID, PUBLIC_ROLE_CHOICES, RoleType, normalize_public_role
+        from accounts.models import PLATFORM_ADMIN_UID, PUBLIC_ROLE_CHOICES, RoleType, STUDENT_TEAM_ROLE_TYPES, normalize_public_role
 
         role_counts = {role: 0 for role in ["医生", "学生", "Leader", "大学老师", "AI工程师", "工程师", "医学统计"]}
         active_interests = self.interests.filter(status="approved").exclude(user__profile__uid=PLATFORM_ADMIN_UID)
@@ -130,9 +132,7 @@ class Project(models.Model):
         sponsor_count = active_sponsors.count()
         leader_count = active_claims.filter(claim_type="leader").count() + role_counts.get("Leader", 0)
         student_profile_count = (
-            profile_group_counts.get(RoleType.UNDERGRAD_OR_BELOW, 0)
-            + profile_group_counts.get(RoleType.MASTER_STUDENT, 0)
-            + profile_group_counts.get(RoleType.PHD_STUDENT, 0)
+            sum(profile_group_counts.get(role_type, 0) for role_type in STUDENT_TEAM_ROLE_TYPES)
         )
         student_count = max(student_profile_count, role_counts.get("学生", 0))
         doctor_count = max(profile_group_counts.get(RoleType.DOCTOR, 0), role_counts.get("医生", 0))

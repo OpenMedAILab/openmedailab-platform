@@ -22,7 +22,7 @@
 
 body {
   margin: 0;
-  min-width: 320px;
+  min-width: 0;
   background:
     linear-gradient(rgba(79, 70, 229, 0.03) 1px, transparent 1px),
     linear-gradient(90deg, rgba(79, 70, 229, 0.03) 1px, transparent 1px),
@@ -32,7 +32,7 @@ body {
 }
 
 body.modal-open {
-  overflow: hidden;
+  overflow: clip;
 }
 
 button,
@@ -835,6 +835,17 @@ textarea:focus {
   padding-top: 108px;
 }
 
+.project-card--active {
+  border-left: 5px solid #0f8f7f;
+  background: linear-gradient(90deg, #eefaf7 0, #ffffff 18%);
+}
+
+.project-card--active .project-card-hover-strip {
+  height: 6px;
+  background: linear-gradient(90deg, #0f8f7f, #22a6b3);
+  opacity: 1;
+}
+
 .project-list-card {
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -1119,8 +1130,9 @@ textarea:focus {
 }
 
 .project-stage-chip.stage-active {
-  background: #eaf1ff;
-  color: #1d4ed8;
+  border: 1px solid rgba(15, 143, 127, 0.28);
+  background: #dff8f1;
+  color: #08766f;
 }
 
 .project-stage-chip.stage-paused {
@@ -1192,6 +1204,11 @@ textarea:focus {
   font-weight: 800;
 }
 
+.project-delivery-status > span {
+  color: #075e57;
+  font-weight: 900;
+}
+
 .project-expanded-detail {
   display: grid;
   gap: 10px;
@@ -1250,8 +1267,12 @@ textarea:focus {
 }
 
 .project-title-link {
+  display: inline-block;
+  max-width: 100%;
   color: inherit;
   text-decoration: none;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .project-title-link.disabled {
@@ -1364,6 +1385,7 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   min-height: 26px;
+  max-width: 100%;
   padding: 0 8px;
   border: 1px solid rgba(100, 116, 139, 0.18);
   border-radius: 6px;
@@ -1371,6 +1393,9 @@ textarea:focus {
   color: #5f7378;
   font-size: 12px;
   font-weight: 800;
+  line-height: 1.2;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .project-role-groups span.ready,
@@ -1644,6 +1669,21 @@ textarea:focus {
   min-height: 34px;
   padding: 7px 12px;
   white-space: nowrap;
+}
+
+.project-card-compact-links {
+  display: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.project-card-compact-links .ghost-button {
+  flex: 1 1 132px;
+  min-width: 0;
+  min-height: 40px;
+  justify-content: center;
+  padding: 8px 12px;
 }
 
 .empty-tags {
@@ -2647,6 +2687,17 @@ html:not(.material-symbols-ready) .project-interaction-actions button {
 .theme-admin-table .admin-table-row {
   grid-template-columns: minmax(240px, 1.35fr) minmax(220px, 1fr) minmax(80px, 0.35fr) minmax(220px, auto);
   min-width: 760px;
+}
+
+.interaction-table .admin-table-head,
+.interaction-table .admin-table-row {
+  grid-template-columns: minmax(220px, 1.3fr) minmax(180px, 0.9fr) minmax(120px, 0.7fr) minmax(140px, 0.65fr) minmax(90px, 0.45fr) minmax(170px, auto);
+  min-width: 980px;
+}
+
+.admin-applicant-cell strong,
+.admin-applicant-cell small {
+  overflow-wrap: anywhere;
 }
 
 .admin-select-cell {
@@ -4298,6 +4349,70 @@ code {
   backdrop-filter: blur(8px);
 }
 
+.admin-contact-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 340;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(14, 31, 35, 0.32);
+  backdrop-filter: blur(8px);
+}
+
+.admin-contact-modal {
+  display: grid;
+  gap: 16px;
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(760px, calc(100vh - 32px));
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid rgba(20, 184, 166, 0.28);
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 24px 80px rgba(10, 40, 48, 0.24);
+}
+
+.admin-contact-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.admin-contact-modal-header h2 {
+  margin: 6px 0 0;
+  font-size: 20px;
+  line-height: 1.35;
+}
+
+.admin-contact-qr-frame {
+  display: grid;
+  place-items: center;
+  min-height: 280px;
+  padding: 16px;
+  border: 1px solid rgba(226, 232, 240, 0.92);
+  border-radius: 8px;
+  background: #fbfefe;
+}
+
+.admin-contact-qr-frame img {
+  display: block;
+  width: min(360px, 100%);
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.admin-contact-qr-frame p {
+  margin: 0;
+  color: var(--muted);
+  font-weight: 700;
+}
+
 .release-modal {
   display: grid;
   gap: 14px;
@@ -4549,7 +4664,9 @@ code {
   .project-admin-table .admin-table-head,
   .project-admin-table .admin-table-row,
   .theme-admin-table .admin-table-head,
-  .theme-admin-table .admin-table-row {
+  .theme-admin-table .admin-table-row,
+  .interaction-table .admin-table-head,
+  .interaction-table .admin-table-row {
     grid-template-columns: 1fr;
     min-width: 0;
   }
@@ -4569,6 +4686,11 @@ code {
 	  .admin-table {
 	    overflow: visible;
 	  }
+
+  .interaction-table .button-row,
+  .sponsor-intent-item .button-row {
+    flex-wrap: wrap;
+  }
 
 	  .application-card .my-task-actions,
 	  .my-task-card .my-task-actions {
@@ -4613,6 +4735,10 @@ code {
     display: none;
   }
 
+  .project-card-compact-links {
+    display: flex;
+  }
+
   .project-pdf-actions {
     justify-content: flex-start;
     margin-left: 0;
@@ -4636,8 +4762,8 @@ code {
   }
 
   .project-card-footer .project-interaction-actions {
-    grid-template-columns: repeat(7, minmax(64px, 1fr));
-    width: auto;
+    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+    width: 100%;
     max-width: none;
     min-width: 0;
     justify-content: stretch;
@@ -4700,9 +4826,9 @@ code {
 @media (max-width: 640px) {
   .topbar {
     top: 6px;
-    width: calc(100% - 16px);
-    gap: 8px;
-    padding: 10px;
+    width: calc(100% - 12px);
+    gap: 4px;
+    padding: 6px;
   }
 
   .toolbar {
@@ -4724,17 +4850,17 @@ code {
 
   .brand {
     max-width: 100%;
-    gap: 10px;
+    gap: 7px;
   }
 
   .brand-mark {
     flex: 0 0 auto;
-    width: 40px;
-    height: 40px;
+    width: 28px;
+    height: 28px;
   }
 
   .brand strong {
-    font-size: 18px;
+    font-size: 16px;
     line-height: 1.2;
   }
 
@@ -4749,18 +4875,38 @@ code {
   }
 
   .main-nav {
-    gap: 6px;
+    gap: 4px;
+    padding: 3px;
   }
 
   .nav-item {
     flex: 1 1 132px;
     justify-content: center;
-    min-height: 38px;
+    min-height: 30px;
     padding: 0 8px;
   }
 
   .account-area {
-    gap: 8px;
+    gap: 4px;
+  }
+
+  .version-button {
+    min-height: 28px;
+    padding: 0 8px;
+  }
+
+  .site-micro-stats {
+    min-height: 28px;
+    font-size: 11px;
+  }
+
+  .account-area > button,
+  .account-area .primary-button,
+  .account-area .ghost-button,
+  .account-area .text-button {
+    min-height: 32px;
+    padding-left: 10px;
+    padding-right: 10px;
   }
 
   .credit-balance-shortcut {
@@ -4818,11 +4964,58 @@ code {
 
   .page {
     width: min(100% - 20px, 1180px);
-    padding-top: 16px;
+    padding-top: 12px;
   }
 
   .section-head h1 {
     font-size: 30px;
+  }
+
+  .project-progress-page,
+  .project-discussion-page {
+    gap: 12px;
+  }
+
+  .project-progress-head,
+  .project-discussion-head {
+    gap: 10px;
+    margin: 12px 0 8px;
+  }
+
+  .project-progress-head h1,
+  .project-discussion-head h1 {
+    margin: 8px 0;
+    font-size: 24px;
+    line-height: 1.18;
+  }
+
+  .project-progress-head p,
+  .project-discussion-head p {
+    display: -webkit-box;
+    max-width: 100%;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-height: 1.55;
+  }
+
+  .project-progress-head .section-head-actions,
+  .project-discussion-head .section-head-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 6px;
+  }
+
+  .project-progress-head .section-head-actions .ghost-button,
+  .project-discussion-head .section-head-actions .ghost-button {
+    justify-content: center;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0 8px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
   }
 
   .faq-item {
@@ -4878,6 +5071,32 @@ code {
   .project-card-footer {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .project-card-footer .project-interaction-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    justify-content: stretch;
+    gap: 6px;
+  }
+
+  .project-card-footer .project-interaction-actions button {
+    min-height: 40px;
+    padding: 5px 7px;
+  }
+
+  .project-pdf-actions {
+    width: 100%;
+  }
+
+  .project-pdf-actions .ghost-button,
+  .project-pdf-actions .pdf-download-link,
+  .project-pdf-actions .pdf-view-link {
+    flex: 1 1 132px;
+    justify-content: center;
+    min-width: 0;
   }
 
   .project-card-tags-actions {
@@ -4939,13 +5158,62 @@ code {
     max-width: none;
     min-width: 0;
     justify-content: stretch;
+    gap: 6px;
+  }
+
+  .project-progress-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    max-width: none;
+    gap: 6px;
+    margin: 0;
   }
 
   .project-interaction-actions button {
-    min-height: 44px;
+    min-height: 40px;
     padding: 5px 7px;
     font-size: 12px;
     gap: 5px;
+  }
+
+  .project-interaction-actions .claim-action-button {
+    min-height: 42px;
+  }
+
+  .project-progress-summary,
+  .project-progress-documents,
+  .project-progress-timeline {
+    padding: 14px;
+  }
+
+  .project-role-chip-row {
+    width: 100%;
+  }
+
+  .project-role-chip-row > span {
+    min-height: 28px;
+    padding: 4px 7px;
+  }
+
+  .application-card,
+  .my-task-card {
+    padding: 14px;
+  }
+
+  .application-card .my-task-actions,
+  .my-task-card .my-task-actions {
+    width: 100%;
+    align-items: stretch;
+  }
+
+  .application-card .my-task-actions .ghost-button,
+  .application-card .my-task-actions .primary-button,
+  .my-task-card .my-task-actions .ghost-button,
+  .my-task-card .my-task-actions .primary-button {
+    justify-content: center;
+    min-width: 0;
+    white-space: normal;
+    text-align: center;
   }
 
   .interaction-icon {
@@ -4956,14 +5224,18 @@ code {
 
 @media (max-width: 380px) {
   .project-interaction-actions {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .project-card-footer .project-interaction-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .project-interaction-actions button {
-    justify-content: flex-start;
-    min-height: 44px;
-    padding: 6px 10px;
-    text-align: left;
+    justify-content: center;
+    min-height: 40px;
+    padding: 5px 6px;
+    text-align: center;
   }
 }
 
