@@ -24,18 +24,176 @@ async function ensureHomeLoaded(page) {
   await page.getByTestId("project-card").first().waitFor();
 }
 
-test("home page has no horizontal overflow and mobile first screen exposes title and status", async ({ page }) => {
-  await ensureHomeLoaded(page);
+async function expectPageNoHorizontalOverflow(page) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
-  const firstTitle = page.getByTestId("project-title-link").first();
-  const firstStrip = page.getByTestId("project-status-strip").first();
+}
+
+async function expectLocalNoHorizontalOverflow(locator) {
+  const overflow = await locator.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+}
+
+async function expectReachableWithinPage(page, locator) {
+  await locator.scrollIntoViewIfNeeded();
+  await expect(locator).toBeVisible();
+  const box = await locator.boundingBox();
+  const viewport = page.viewportSize();
+  expect(box).not.toBeNull();
+  expect(box.x).toBeGreaterThanOrEqual(-1);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1);
+}
+
+test("home page has no horizontal overflow and mobile first screen exposes title and status", async ({ page }) => {
+  await ensureHomeLoaded(page);
+  await expectPageNoHorizontalOverflow(page);
+  const firstCard = page.getByTestId("project-card").first();
+  const firstTitle = firstCard.getByTestId("project-title-link").first();
+  const firstStrip = firstCard.getByTestId("project-status-strip").first();
   await expect(firstTitle).toBeVisible();
   await expect(firstStrip).toBeVisible();
   const titleBox = await firstTitle.boundingBox();
   const stripBox = await firstStrip.boundingBox();
   expect(titleBox.y).toBeLessThan(page.viewportSize().height);
   expect(stripBox.y).toBeLessThan(page.viewportSize().height);
+});
+
+test("compact home project cards keep visible content inside the card", async ({ page }, testInfo) => {
+  const isCompactProject = testInfo.project.name.startsWith("mobile-") || testInfo.project.name === "narrow-960";
+  test.skip(!isCompactProject, "compact responsive contract");
+  if (testInfo.project.name === "narrow-960") {
+    const data = fixture();
+    await loginAs(page, data.users.participant, data.users.password);
+  }
+  await ensureHomeLoaded(page);
+  await expectPageNoHorizontalOverflow(page);
+
+  const firstCard = page.getByTestId("project-card").first();
+  await firstCard.scrollIntoViewIfNeeded();
+  await expect(firstCard).toBeVisible();
+  await expectLocalNoHorizontalOverflow(firstCard);
+  await expectLocalNoHorizontalOverflow(firstCard.locator(".project-card-bottom"));
+  await expectLocalNoHorizontalOverflow(firstCard.locator(".project-card-footer"));
+  await expectLocalNoHorizontalOverflow(firstCard.locator(".project-card-footer .project-interaction-actions"));
+
+  const cardBox = await firstCard.boundingBox();
+  const compactLinks = firstCard.locator(".project-card-compact-links");
+  await expect(compactLinks).toBeVisible();
+  await expect(compactLinks.getByRole("link", { name: "交流区", exact: true })).toBeVisible();
+  await expect(compactLinks.getByRole("link", { name: "项目进度", exact: true })).toBeVisible();
+  await expectLocalNoHorizontalOverflow(compactLinks);
+
+  const boundedContent = firstCard.locator(".project-title-link, .project-card-compact-links, .project-card-bottom, .project-status-row, .project-role-chip-row");
+  const boundedCount = await boundedContent.count();
+  expect(boundedCount).toBeGreaterThanOrEqual(4);
+  for (let index = 0; index < boundedCount; index += 1) {
+    const element = boundedContent.nth(index);
+    const box = await element.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(cardBox.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+  }
+
+  const footerButtons = firstCard.locator(".project-card-footer button, .project-card-footer a.ghost-button");
+  const buttonCount = await footerButtons.count();
+  expect(buttonCount).toBeGreaterThanOrEqual(7);
+  const leftColumns = new Set();
+  for (let index = 0; index < buttonCount; index += 1) {
+    const control = footerButtons.nth(index);
+    await control.scrollIntoViewIfNeeded();
+    await expect(control).toBeVisible();
+    const box = await control.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(cardBox.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+    leftColumns.add(Math.round(box.x));
+  }
+  expect(leftColumns.size).toBeGreaterThanOrEqual(2);
+
+  const roleChips = firstCard.locator(".project-role-chip-row > span");
+  const chipCount = await roleChips.count();
+  expect(chipCount).toBeGreaterThanOrEqual(1);
+  for (let index = 0; index < chipCount; index += 1) {
+    const chip = roleChips.nth(index);
+    const chipBox = await chip.boundingBox();
+    expect(chipBox.x).toBeGreaterThanOrEqual(cardBox.x - 1);
+    expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+  }
+});
+
+test("mobile project detail keeps dense collaboration controls reachable", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith("mobile-"), "mobile-specific responsive contract");
+  const data = fixture();
+  await page.goto(`/#/project/${data.projects.public_id}`);
+  await page.locator(".project-progress-page").waitFor();
+  await expectPageNoHorizontalOverflow(page);
+
+  const viewport = page.viewportSize();
+  const width = viewport.width;
+  const actionHeightLimit = width <= 320 ? 280 : width <= 360 ? 250 : 220;
+
+  const topbarBox = await page.locator(".topbar").boundingBox();
+  expect(topbarBox.height).toBeLessThanOrEqual(170);
+
+  const actions = page.locator(".project-progress-actions");
+  const summary = page.locator(".project-progress-summary");
+  const actionBox = await actions.boundingBox();
+  const summaryBox = await summary.boundingBox();
+  expect(actionBox.y).toBeLessThanOrEqual(620);
+  expect(summaryBox.y).toBeLessThanOrEqual(980);
+  expect(actionBox.height).toBeLessThanOrEqual(actionHeightLimit);
+
+  const actionButtons = actions.locator("button");
+  const buttonCount = await actionButtons.count();
+  expect(buttonCount).toBeGreaterThanOrEqual(7);
+  const buttonBoxes = [];
+  for (let index = 0; index < buttonCount; index += 1) {
+    const button = actionButtons.nth(index);
+    await expectReachableWithinPage(page, button);
+    buttonBoxes.push(await button.boundingBox());
+  }
+  const leftColumns = new Set(buttonBoxes.map((box) => Math.round(box.x)));
+  expect(leftColumns.size).toBeGreaterThanOrEqual(2);
+
+  for (const selector of [
+    ".project-progress-head",
+    ".project-progress-actions",
+    ".project-progress-summary",
+    ".project-progress-documents",
+    ".project-progress-timeline",
+  ]) {
+    const locator = page.locator(selector);
+    await expectReachableWithinPage(page, locator);
+    await expectLocalNoHorizontalOverflow(locator);
+  }
+});
+
+test("mobile discussion and dashboard work areas avoid horizontal clipping", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith("mobile-"), "mobile-specific responsive contract");
+  const data = fixture();
+
+  await page.goto(`/#/project/${data.projects.public_id}/discussion`);
+  await page.locator(".project-discussion-page").waitFor();
+  await expectPageNoHorizontalOverflow(page);
+  for (const selector of [".project-discussion-head", ".discussion-stream-panel"]) {
+    const locator = page.locator(selector);
+    await expectReachableWithinPage(page, locator);
+    await expectLocalNoHorizontalOverflow(locator);
+  }
+
+  await loginAs(page, data.users.claimant, data.users.password);
+  await page.goto("/#/dashboard");
+  await page.getByRole("button", { name: "我的申请", exact: true }).click();
+  await expect(page.getByTestId("my-application-card").first()).toBeVisible();
+  await expectPageNoHorizontalOverflow(page);
+  await expectReachableWithinPage(page, page.getByTestId("my-application-card").first());
+  await expectLocalNoHorizontalOverflow(page.getByTestId("my-application-card").first());
+
+  await loginAs(page, data.users.participant, data.users.password);
+  await page.goto("/#/dashboard");
+  await page.getByRole("button", { name: "我的任务", exact: true }).click();
+  await expect(page.getByTestId("my-task-card").first()).toBeVisible();
+  await expectPageNoHorizontalOverflow(page);
+  await expectReachableWithinPage(page, page.getByTestId("my-task-card").first());
+  await expectLocalNoHorizontalOverflow(page.getByTestId("my-task-card").first());
 });
 
 test("relationship badge geometry and hover strip match product requirement", async ({ page, isMobile }) => {
@@ -128,6 +286,7 @@ test("participation adds the corner ribbon immediately without shifting card con
   const ribbon = card.getByTestId("relation-corner-ribbon");
   expect(await ribbon.count()).toBe(1);
   await expect(ribbon).toContainText("我已参与");
+  await card.scrollIntoViewIfNeeded();
   const afterTitleBox = await title.boundingBox();
   const afterCardBox = await card.boundingBox();
   const afterMainBox = await main.boundingBox();
@@ -167,24 +326,18 @@ test("project detail runs a real collaboration CTA flow", async ({ page }) => {
 
   const detailActions = page.locator(".project-progress-actions");
   await detailActions.getByRole("button", { name: /^资助算力$/ }).click();
-  const popover = page.getByTestId("sponsor-popover");
-  await expect(popover.getByText("资助算力").first()).toBeVisible();
-  await popover.getByLabel("资助金额/算力情况").fill("E2E 提供 2 张 GPU 一周");
-  await expectWithinViewport(page, popover);
-  await popover.getByRole("button", { name: /提交资助意向/ }).click();
-  await expect(detailActions.getByRole("button", { name: /管理资助算力/ })).toBeVisible();
+  await expect(page.getByRole("status")).toContainText(/资助算力.*提交|资助意向/);
+  await expect(detailActions.getByRole("button", { name: /撤回资助算力/ })).toBeVisible();
   await detailActions.getByRole("button", { name: /^资助劳务$/ }).click();
-  await expect(popover.getByText("资助劳务").first()).toBeVisible();
-  await popover.getByLabel("资助金额/算力情况").fill("E2E 提供劳务费 1000 元");
-  await popover.getByRole("button", { name: /提交资助意向/ }).click();
-  await expect(detailActions.getByRole("button", { name: /管理资助劳务/ })).toBeVisible();
+  await expect(page.getByRole("status")).toContainText(/资助劳务.*提交|资助意向/);
+  await expect(detailActions.getByRole("button", { name: /撤回资助劳务/ })).toBeVisible();
 });
 
-test("claim reason tooltip, sponsor popover and contact card stay within viewport", async ({ page, isMobile }) => {
+test("claim reason tooltip and sponsor contact card stay within viewport", async ({ page, isMobile }) => {
   const data = fixture();
   await loginAs(page, data.users.claimant, data.users.password);
   await page.goto(`/#/project/${data.projects.claim_occupied_id}`);
-  const leaderButton = page.getByRole("button", { name: /认领项目负责人|暂不认领|审批中/ }).first();
+  const leaderButton = page.getByRole("button", { name: /已被认领|认领项目负责人|审批中/ }).first();
   await expect(leaderButton).toHaveAttribute("aria-disabled", "true");
   if (isMobile) {
     await leaderButton.evaluate((element) => element.click());
@@ -206,35 +359,21 @@ test("claim reason tooltip, sponsor popover and contact card stay within viewpor
   await expect(contactCard).toBeVisible();
   await expectWithinViewport(page, contactCard);
 
-  const sponsorButton = card.getByRole("button", { name: /管理资助|资助/ }).first();
+  const sponsorButton = card.getByRole("button", { name: /资助算力|撤回资助算力|资助劳务|撤回资助劳务/ }).first();
   await sponsorButton.scrollIntoViewIfNeeded();
   await expect(sponsorButton).toBeVisible();
-  await sponsorButton.click();
-  const popover = page.getByTestId("sponsor-popover");
-  await expect(popover).toBeVisible();
-  await expectWithinViewport(page, popover);
-  const triggerBox = await sponsorButton.boundingBox();
-  const popoverBox = await popover.boundingBox();
-  const verticalDistance = Math.min(
-    Math.abs(popoverBox.y - (triggerBox.y + triggerBox.height)),
-    Math.abs(triggerBox.y - (popoverBox.y + popoverBox.height)),
-  );
-  expect(verticalDistance).toBeLessThanOrEqual(24);
-  const inputHeight = await popover.getByLabel("资助金额/算力情况").evaluate((node) => node.getBoundingClientRect().height);
-  expect(inputHeight).toBeGreaterThanOrEqual(72);
-  await page.keyboard.press("Escape");
-  await expect(popover).toBeHidden();
-  await sponsorButton.click();
-  await expect(popover).toBeVisible();
-  await page.mouse.click(8, 8);
-  await expect(popover).toBeHidden();
+  await sponsorButton.hover();
+  const sponsorContactCard = page.getByTestId("floating-contact-card");
+  await expect(sponsorContactCard).toBeVisible();
+  await expect(sponsorContactCard).toContainText(/资助|审批通过|UID|未填写/);
+  await expectWithinViewport(page, sponsorContactCard);
 });
 
 test("pending approval labels do not overflow", async ({ page }) => {
   const data = fixture();
   await loginAs(page, data.users.claimant, data.users.password);
   await page.goto(`/#/project/${data.projects.claim_pending_id}`);
-  for (const name of [/项目负责人审批中/, /第一单位认领审批中/]) {
+  for (const name of [/项目负责人审批中/, /撤回认领第一单位/]) {
     const button = page.getByRole("button", { name }).first();
     await expect(button).toBeVisible();
     const overflow = await button.evaluate((el) => el.scrollWidth - el.clientWidth);
@@ -242,17 +381,14 @@ test("pending approval labels do not overflow", async ({ page }) => {
   }
 });
 
-test("approval workflow review modal handles compute sponsor flow", async ({ page }, testInfo) => {
+test("approval workflow direct review handles compute sponsor flow", async ({ page }, testInfo) => {
   const data = fixture();
   await loginAs(page, data.users.sponsor, data.users.password);
   await page.goto(`/#/project/${data.projects.public_id}`);
   const detailActions = page.locator(".project-progress-actions");
   await detailActions.getByRole("button", { name: /^资助算力$/ }).click();
-  const popover = page.getByTestId("sponsor-popover");
-  await expect(popover).toBeVisible();
-  await popover.getByLabel("资助金额/算力情况").fill("E2E pending compute");
-  await popover.getByRole("button", { name: /提交资助意向/ }).click();
-  await expect(detailActions.getByRole("button", { name: /管理资助算力/ })).toBeVisible();
+  await expect(page.getByRole("status")).toContainText(/资助算力.*提交|资助意向/);
+  await expect(detailActions.getByRole("button", { name: /撤回资助算力/ })).toBeVisible();
 
   await page.goto("/#/dashboard");
   await page.getByRole("button", { name: "我的申请", exact: true }).click();
@@ -265,27 +401,22 @@ test("approval workflow review modal handles compute sponsor flow", async ({ pag
   const sponsorGroup = page.getByTestId("admin-sponsor-group").filter({ hasText: /算力|资助算力/ }).first();
   await expect(sponsorGroup).toBeVisible();
   await captureApprovalScreenshot(page, testInfo, "admin-approval-compute-group.png");
-  await sponsorGroup.getByRole("button", { name: /通过/ }).click();
-  const reviewModal = page.getByTestId("admin-review-modal");
-  await expect(reviewModal).toBeVisible();
-  await reviewModal.getByLabel("审核意见").fill("算力额度确认");
-  await captureApprovalScreenshot(page, testInfo, "admin-review-modal-compute-approve.png");
-  await reviewModal.getByRole("button", { name: /确认通过/ }).click();
+  await sponsorGroup.getByRole("button", { name: "通过", exact: true }).click();
+  await expect(page.getByTestId("admin-review-modal")).toHaveCount(0);
   await expect(page.getByRole("status")).toContainText(/已通过|审批/);
 
   await loginAs(page, data.users.sponsor, data.users.password);
   await page.goto("/#/dashboard");
   await page.getByRole("button", { name: "我的申请", exact: true }).click();
-  await expect(page.getByText(/算力额度确认|已通过|资助算力/).first()).toBeVisible();
+  await expect(page.getByText(/已通过|资助算力/).first()).toBeVisible();
   await captureApprovalScreenshot(page, testInfo, "my-applications-compute-approved.png");
 
   await page.goto(`/#/project/${data.projects.public_id}`);
   const updatedDetailActions = page.locator(".project-progress-actions");
-  await updatedDetailActions.getByRole("button", { name: /管理资助算力/ }).click();
-  const updatedPopover = page.getByTestId("sponsor-popover");
-  await expect(updatedPopover).toBeVisible();
-  await updatedPopover.getByRole("button", { name: /撤回资助算力/ }).click();
-  await page.getByRole("dialog", { name: "确认操作" }).getByRole("button", { name: /撤回资助算力/ }).click();
+  const approvedButton = updatedDetailActions.getByRole("button", { name: /撤回资助算力/ });
+  await approvedButton.hover();
+  await expect(page.getByTestId("floating-contact-card")).toContainText(/审批通过|资助算力/);
+  await approvedButton.click();
   await expect(page.getByRole("status")).toContainText(/已撤回资助算力|已撤回资助/);
 
   await page.goto("/#/dashboard");
@@ -294,7 +425,7 @@ test("approval workflow review modal handles compute sponsor flow", async ({ pag
   await expect(page.getByText(/已撤回/).first()).toBeVisible();
 });
 
-test("my applications rejected requests open prefilled controls and resubmit to pending", async ({ page }) => {
+test("my applications rejected quick actions resubmit directly to pending", async ({ page }) => {
   const data = fixture();
   await loginAs(page, data.users.claimant, data.users.password);
   await page.goto("/#/dashboard");
@@ -314,33 +445,22 @@ test("my applications rejected requests open prefilled controls and resubmit to 
 
   const rejectedPaperCard = page.getByTestId("my-application-card").filter({ hasText: data.projects.rejected_application_title }).filter({ hasText: /第一单位|论文第一单位/ }).first();
   await expect(rejectedPaperCard).toContainText("请补充第一单位认领依据");
-  await rejectedPaperCard.getByRole("button", { name: /重新提交申请/ }).click();
-  const paperDialog = page.getByRole("dialog", { name: /论文第一单位/ });
-  await expect(paperDialog).toBeVisible();
-  await expect(paperDialog.getByText("上次审核意见：请补充第一单位认领依据")).toBeVisible();
-  await expect(paperDialog.getByLabel("拟认领第一单位")).toHaveValue("E2E 被驳回第一单位");
-  await expect(paperDialog.getByLabel("申请说明")).toHaveValue("E2E rejected first unit message");
-  await paperDialog.getByRole("button", { name: "提交审核" }).click();
-  await expect(paperDialog).toBeHidden();
+  await rejectedPaperCard.getByRole("button", { name: /重新认领第一单位/ }).click();
+  await expect(page.getByRole("dialog", { name: /论文第一单位/ })).toHaveCount(0);
   await expect(rejectedPaperCard).toContainText(/待处理|审批中/);
   await expect(rejectedPaperCard).not.toContainText("请补充第一单位认领依据");
-  await expect(rejectedPaperCard.getByRole("button", { name: "查看课题" })).toBeVisible();
+  await expect(rejectedPaperCard.getByRole("button", { name: /撤回认领第一单位/ })).toBeVisible();
 
   await loginAs(page, data.users.sponsor, data.users.password);
   await page.goto("/#/dashboard");
   await page.getByRole("button", { name: "我的申请", exact: true }).click();
   const rejectedSponsorCard = page.getByTestId("my-application-card").filter({ hasText: data.projects.rejected_application_title }).filter({ hasText: /资助算力/ }).first();
   await expect(rejectedSponsorCard).toContainText("请补充算力额度和周期");
-  await rejectedSponsorCard.getByRole("button", { name: /重新提交资助/ }).click();
-  const popover = page.getByTestId("sponsor-popover");
-  await expect(popover).toBeVisible();
-  await expect(popover.getByText("上次审核意见：请补充算力额度和周期")).toBeVisible();
-  await expect(popover.getByLabel("资助金额/算力情况")).toHaveValue("E2E rejected compute note");
-  await popover.getByRole("button", { name: "提交资助意向" }).click();
-  await expect(popover).toBeHidden();
+  await rejectedSponsorCard.getByRole("button", { name: /重新提交资助算力/ }).click();
+  await expect(page.getByTestId("sponsor-popover")).toHaveCount(0);
   await expect(rejectedSponsorCard).toContainText(/待处理|审批中/);
   await expect(rejectedSponsorCard).not.toContainText("请补充算力额度和周期");
-  await expect(rejectedSponsorCard.getByRole("button", { name: "撤回资助意向" })).toBeVisible();
+  await expect(rejectedSponsorCard.getByRole("button", { name: "撤回资助算力" })).toBeVisible();
 
   const rejectedTokenCard = page.getByTestId("my-application-card").filter({ hasText: data.projects.rejected_application_title }).filter({ hasText: /资助 token/ }).first();
   await expect(rejectedTokenCard).toContainText("请补充 token 额度和周期");

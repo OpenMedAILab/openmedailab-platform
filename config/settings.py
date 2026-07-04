@@ -61,6 +61,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'api.middleware.LastSeenMiddleware',
     'api.middleware.PasswordChangeRequiredMiddleware',
+    'api.middleware.ProfileCompletionRequiredMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]

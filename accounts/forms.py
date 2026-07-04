@@ -10,10 +10,11 @@ class RegisterForm(UserCreationForm):
     email = forms.EmailField(required=True)
     display_name = forms.CharField(max_length=80, required=False, label="昵称")
     role_type = forms.ChoiceField(choices=PUBLIC_ROLE_CHOICES, label="主要身份")
+    contact_wechat = forms.CharField(max_length=80, required=True, label="微信")
 
     class Meta(UserCreationForm.Meta):
         model = User
-        fields = ("username", "email", "display_name", "role_type", "password1", "password2")
+        fields = ("username", "email", "display_name", "role_type", "contact_wechat", "password1", "password2")
 
     def clean_email(self):
         email = normalize_email(self.cleaned_data.get("email", ""))
@@ -41,6 +42,7 @@ class RegisterForm(UserCreationForm):
                 profile.uid = uid_for_user(user, profile.role_type)
             profile.contact_email = user.email
             profile.email_normalized = normalize_email(user.email)
+            profile.contact_wechat = self.cleaned_data.get("contact_wechat", "").strip()
             profile.save()
         return user
 

@@ -7,7 +7,7 @@ from django.db import OperationalError
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 
-from accounts.models import UserProfile
+from accounts.models import UserProfile, is_platform_admin_user, required_profile_missing_fields
 
 
 CURRENT_REQUEST_ID = ContextVar("openmedailab_request_id", default="")
@@ -49,6 +49,19 @@ PASSWORD_CHANGE_ALLOWED_API_PATHS = {
     "/api/project-schema/",
     "/api/me/",
     "/api/auth/logout/",
+    "/api/auth/password/change-required/",
+}
+
+PROFILE_COMPLETION_ALLOWED_API_PATHS = {
+    "/api/health/",
+    "/api/csrf/",
+    "/api/meta/",
+    "/api/rbac/",
+    "/api/me/",
+    "/api/me/profile/",
+    "/api/auth/login/",
+    "/api/auth/logout/",
+    "/api/auth/register/",
     "/api/auth/password/change-required/",
 }
 
@@ -137,3 +150,54 @@ class PasswordChangeRequiredMiddleware:
         if not getattr(profile, "must_change_password", False):
             return False
         return request.path not in PASSWORD_CHANGE_ALLOWED_API_PATHS
+
+
+class ProfileCompletionRequiredMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        missing_fields = self.missing_required_fields(request)
+        if missing_fields:
+            request_id = getattr(request, "openmedailab_request_id", current_request_id())
+            errors = {
+                field: [{"message": self.field_message(field), "code": "required"}]
+                for field in missing_fields
+            }
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "request_id": request_id,
+                    "error": {
+                        "code": "profile_completion_required",
+                        "message": "请先完善身份和微信联系方式，完善后才能继续使用系统服务。",
+                        "details": errors,
+                        "request_id": request_id,
+                    },
+                    "errors": errors,
+                },
+                status=403,
+            )
+        return self.get_response(request)
+
+    def missing_required_fields(self, request):
+        if request.method == "OPTIONS" or not request.path.startswith("/api/"):
+            return []
+        if request.method in {"GET", "HEAD"}:
+            return []
+        if request.path in PROFILE_COMPLETION_ALLOWED_API_PATHS:
+            return []
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated or is_platform_admin_user(user):
+            return []
+        profile = getattr(user, "profile", None)
+        if getattr(profile, "must_change_password", False):
+            return []
+        return required_profile_missing_fields(profile)
+
+    def field_message(self, field):
+        if field == "role_type":
+            return "请选择身份。"
+        if field == "contact_wechat":
+            return "请填写微信联系方式。"
+        return "请填写必填资料。"

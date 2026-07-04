@@ -32,6 +32,7 @@ from accounts.models import (
     PLATFORM_ADMIN_UID,
     PUBLIC_ROLE_CHOICES,
     RoleType,
+    STUDENT_TEAM_ROLE_TYPES,
     UserProfile,
     is_platform_admin_user,
     normalize_public_role,
@@ -170,7 +171,8 @@ class RegisterRequest(Schema):
     username: str
     email: Optional[str] = ""
     display_name: Optional[str] = ""
-    role_type: str = "undergrad_or_below"
+    role_type: Optional[str] = ""
+    contact_wechat: Optional[str] = ""
     password1: str
     password2: str
 
@@ -1416,20 +1418,6 @@ def admin_interaction_update_status(request, type: str, interaction_id: int, pay
                 fail("只有待处理申请可以审核。", status=422, code="interaction_not_pending"),
                 before=before,
             )
-        if payload.status == InteractionStatus.REJECTED and not review_note:
-            return audit_failed_response(
-                request.user,
-                "interaction.review",
-                item.__class__.__name__,
-                item.pk,
-                fail(
-                    "拒绝申请时必须填写审核意见。",
-                    status=422,
-                    code="review_note_required",
-                    errors={"review_note": ["拒绝申请时必须填写审核意见。"]},
-                ),
-                before=before,
-            )
         if type == "claim" and payload.status == InteractionStatus.APPROVED and item.claim_type in REVIEW_REQUIRED_CLAIM_TYPES:
             active_claims = active_claim_slot_queryset(project, item.claim_type).select_for_update().exclude(pk=item.pk)
             if active_claims.count() > 1:
@@ -1480,7 +1468,7 @@ def me_interaction_withdraw(request, type: str, interaction_id: int, payload: In
         )
         before = interaction_payload(type, item)
         if type == "claim" and getattr(item, "claim_type", "") in REVIEW_REQUIRED_CLAIM_TYPES:
-            if item.status == InteractionStatus.PENDING:
+            if item.status == InteractionStatus.PENDING and item.claim_type != ClaimType.PAPER_FIRST_UNIT:
                 audit(
                     request.user,
                     "interaction.withdraw",
@@ -1492,7 +1480,10 @@ def me_interaction_withdraw(request, type: str, interaction_id: int, payload: In
                     error_message="认领正在审批中，审批通过后才可撤回。",
                 )
                 return fail("认领正在审批中，审批通过后才可撤回。", status=422, code="claim_pending_cannot_withdraw")
-            if item.status != InteractionStatus.APPROVED:
+            withdrawable_claim_statuses = {InteractionStatus.APPROVED}
+            if item.claim_type == ClaimType.PAPER_FIRST_UNIT:
+                withdrawable_claim_statuses.add(InteractionStatus.PENDING)
+            if item.status not in withdrawable_claim_statuses:
                 audit(
                     request.user,
                     "interaction.withdraw",
@@ -3113,33 +3104,10 @@ def claim_project(request, project_id: int, payload: ClaimRequest):
     message = (form.cleaned_data.get("message") or "").strip()
     if claim_type == ClaimType.PAPER_FIRST_UNIT:
         if not claimed_unit_name:
-            return audit_failed_response(
-                request.user,
-                "interaction.submit_claim",
-                "Project",
-                project.id,
-                fail(
-                "请填写拟认领的论文第一单位。",
-                status=422,
-                code="paper_first_unit_required",
-                errors={"claimed_unit_name": ["请填写拟认领的论文第一单位。"]},
-                ),
-            )
-        if len(claimed_unit_name) < 2:
-            return audit_failed_response(
-                request.user,
-                "interaction.submit_claim",
-                "Project",
-                project.id,
-                fail(
-                "拟认领的论文第一单位至少需要2个字符。",
-                status=422,
-                code="validation_error",
-                errors={"claimed_unit_name": ["拟认领的论文第一单位至少需要2个字符。"]},
-                ),
-            )
+            profile = getattr(request.user, "profile", None)
+            claimed_unit_name = (getattr(profile, "organization", "") or "").strip()
         if not message:
-            message = f"申请认领论文第一单位：{claimed_unit_name}"
+            message = f"申请认领论文第一单位：{claimed_unit_name}" if claimed_unit_name else "申请认领论文第一单位"
     else:
         claimed_unit_name = ""
     try:
@@ -4129,8 +4097,9 @@ def status_uid_groups_for_project(project, authenticated):
     for claim in claim_rows:
         key = f"claim-{claim.claim_type}-{claim.status}"
         label = f"{claim.get_claim_type_display()}（{claim.get_status_display()}）"
-        if claim.claim_type == ClaimType.PAPER_FIRST_UNIT and claim.claimed_unit_name:
-            label = f"{claim.get_claim_type_display()}：{claim.claimed_unit_name}（{claim.get_status_display()}）"
+        if claim.claim_type == ClaimType.PAPER_FIRST_UNIT:
+            unit_label = claim.claimed_unit_name or "未填写"
+            label = f"{claim.get_claim_type_display()}：{unit_label}（{claim.get_status_display()}）"
         add_uid(
             "claim",
             key,
@@ -4359,8 +4328,10 @@ def interaction_payload(kind, item):
         subtype = item.claim_type
         subtype_label = item.get_claim_type_display()
         message = item.message
+        claimed_unit_name = getattr(item, "claimed_unit_name", "") or ""
         detail = {
-            "claimed_unit_name": getattr(item, "claimed_unit_name", ""),
+            "claimed_unit_name": claimed_unit_name,
+            "claimed_unit_name_display": claimed_unit_name or "未填写",
             "review_comment": getattr(item, "review_comment", ""),
             "reviewed_by": uid_only_user_payload(item.reviewed_by) if getattr(item, "reviewed_by_id", None) else None,
             "reviewed_at": getattr(item, "reviewed_at", None),
@@ -4514,7 +4485,7 @@ def claim_availability_for_type(user, project, claim_type):
     if authenticated:
         own_active = active_claim_slot_queryset(project, claim_type).filter(user=user).first()
     if own_active:
-        if own_active.status == InteractionStatus.PENDING:
+        if own_active.status == InteractionStatus.PENDING and claim_type != ClaimType.PAPER_FIRST_UNIT:
             return {
                 "available": False,
                 "action": "pending",
@@ -4528,8 +4499,12 @@ def claim_availability_for_type(user, project, claim_type):
             "action": "withdraw",
             "own_status": own_active.status,
             "own_interaction_id": own_active.pk,
-            "reason_code": "own_approved",
-            "reason": f"你的{relation_label}已通过，可撤回{relation_label}。",
+            "reason_code": "own_pending" if own_active.status == InteractionStatus.PENDING else "own_approved",
+            "reason": (
+                f"你的{relation_label}正在管理员审批中，可撤回{relation_label}。"
+                if own_active.status == InteractionStatus.PENDING
+                else f"你的{relation_label}已通过，可撤回{relation_label}。"
+            ),
         }
     if not authenticated:
         return {
@@ -4632,7 +4607,7 @@ def interest_team_role_key(interest):
         role_type = RoleType.UNDERGRAD_OR_BELOW
     if role_type == RoleType.DOCTOR:
         return "doctor"
-    if role_type in {RoleType.UNDERGRAD_OR_BELOW, RoleType.MASTER_STUDENT, RoleType.PHD_STUDENT}:
+    if role_type in STUDENT_TEAM_ROLE_TYPES:
         return "student"
     if role_type == RoleType.PHD_OR_ABOVE:
         return "mentor"
@@ -5381,6 +5356,7 @@ def audit_submitted_user_payload(data):
     return {
         "username": data.get("username", ""),
         "role_type": data.get("role_type", ""),
+        "has_contact_wechat": bool(str(data.get("contact_wechat", "") or "").strip()),
     }
 
 

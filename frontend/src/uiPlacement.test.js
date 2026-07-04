@@ -71,16 +71,20 @@ test("project discussion is a standalone route instead of embedded inside progre
 
 test("project cards keep communication and progress buttons beside tags while pdf actions stay bottom-right", () => {
   assert.match(mainSource, /class="project-card-tags-actions"[\s\S]*?>\s*交流区\s*<[\s\S]*?>\s*项目进度\s*</);
+  assert.match(mainSource, /class="project-card-compact-links"[\s\S]*?>\s*交流区\s*<[\s\S]*?>\s*项目进度\s*</);
   assert.match(mainSource, /<div v-if="hasPrimaryProjectPdf\(project\)" class="project-pdf-actions">/);
   const pdfActions = mainSource.match(/<div v-if="hasPrimaryProjectPdf\(project\)" class="project-pdf-actions">[\s\S]*?<\/div>/)?.[0] || "";
   assert.doesNotMatch(pdfActions, /projectDiscussionHref\(project\)/);
   assert.doesNotMatch(pdfActions, />\s*交流区\s*</);
   assert.doesNotMatch(pdfActions, />\s*项目进度\s*</);
+  assert.match(cssRuleBlock(".project-card-compact-links"), /display:\s*none;/);
   assert.match(stylesSource, /\.project-card-footer \.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(7,\s*minmax\(72px,\s*1fr\)\);/);
   assert.match(cssRuleBlock(".project-card-tags-actions"), /flex-wrap:\s*nowrap;/);
   assert.match(cssRuleBlock(".project-card-inline-actions"), /flex-wrap:\s*nowrap;/);
   const media980 = mediaRange("@media (max-width: 980px)", "@media (max-width: 640px)");
-  assert.match(cssRuleBlock(".project-card-footer .project-interaction-actions", media980), /grid-template-columns:\s*repeat\(7,\s*minmax\(64px,\s*1fr\)\);/);
+  assert.match(cssRuleBlock(".project-card-footer .project-interaction-actions", media980), /grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(132px,\s*1fr\)\);/);
+  assert.match(cssRuleBlock(".project-card-footer .project-interaction-actions", media980), /width:\s*100%;/);
+  assert.match(cssRuleBlock(".project-card-compact-links", media980), /display:\s*flex;/);
   const media640 = mediaRange("@media (max-width: 640px)", "@media (max-width: 380px)");
   assert.match(cssRuleBlock(".project-card-tags-actions", media640), /flex-direction:\s*column;/);
 });
@@ -88,6 +92,27 @@ test("project cards keep communication and progress buttons beside tags while pd
 test("profile form uses public display name wording", () => {
   assert.match(mainSource, />对外显示姓名</);
   assert.doesNotMatch(mainSource, />真实姓名</);
+});
+
+test("registration and required profile completion collect identity and wechat", () => {
+  assert.match(mainSource, /register:\s*\{[^}]*role_type:\s*""[^}]*contact_wechat:\s*""/);
+  assert.match(mainSource, /function validateRegisterForm\(\)[\s\S]*?form\.role_type[\s\S]*?请选择身份/);
+  assert.match(mainSource, /function validateRegisterForm\(\)[\s\S]*?form\.contact_wechat[\s\S]*?请填写微信联系方式/);
+  assert.match(mainSource, /function requiresProfileCompletion\(\)/);
+  assert.match(mainSource, /function requiresProfileCompletion\(\)\s*\{[\s\S]*?!isPlatformAdminUser\(\)/);
+  assert.doesNotMatch(mainSource, /isPlatformAdmin\(\)/);
+  assert.match(mainSource, /function openProfileWorkspaceTab\(options = \{\}\)/);
+  assert.match(mainSource, /if \(tab === "profile"\)\s*\{[\s\S]*?openProfileWorkspaceTab\(\);[\s\S]*?return;/);
+  assert.match(mainSource, /document\.querySelector\('\[data-testid="profile-panel"\]'\)\?\.scrollIntoView/);
+  assert.match(mainSource, /function prepareProfileCompletionWorkspace\(\)[\s\S]*?showToast\(profileCompletionMessage\(\)\)/);
+  assert.match(mainSource, /function routeToRequiredProfileCompletion\(\)[\s\S]*?prepareProfileCompletionWorkspace\(\)/);
+  assert.match(mainSource, /请先完善身份和微信联系方式，再使用点赞、参与、认领、资助等协作功能。/);
+  assert.match(mainSource, /<option value="" disabled>请选择身份<\/option>/);
+  assert.match(mainSource, /<template v-if="state\.dashboard \|\| state\.workspaceTab === 'profile'">/);
+  assert.match(mainSource, /data-testid="profile-panel"/);
+  assert.match(mainSource, /name="contact_wechat"[\s\S]*?required/);
+  assert.match(mainSource, /v-model="state\.forms\.profile\.contact_wechat"[^>]*required/);
+  assert.doesNotMatch(mainSource, /requiresProfileCompletion\(\) && state\.route\.name !== "dashboard"/);
 });
 
 test("admin project form exposes progress document upload separately from the main pdf", () => {
@@ -137,8 +162,18 @@ test("planned recruitment theme progress discussion and faq entry features are w
   assert.match(mainSource, /sidebarQrEntries/);
   assert.match(mainSource, /faqQrEntries/);
   assert.match(mainSource, /entry\.has_image && sidebarQrImageSrc\(entry\)/);
+  assert.match(mainSource, /adminContactQrEntry/);
+  assert.match(mainSource, /\{ name: "contactAdmin", label: "联系管理员" \}/);
+  assert.match(mainSource, /item\.name === 'contactAdmin' \? openAdminContactModal/);
+  assert.match(mainSource, /state\.adminContactModalOpen/);
+  assert.match(mainSource, /adminContactModalRef/);
+  assert.match(mainSource, /数据清洗、项目合作、认领第一单位，请联系管理员/);
+  assert.doesNotMatch(mainSource, /认领第一单位啊/);
   assert.match(mainSource, /sidebarQrImageSrc/);
   assert.match(mainSource, /class="faq-qr-section"/);
+  assert.match(mainSource, /联系与社区/);
+  assert.match(mainSource, /class="admin-contact-modal-backdrop"/);
+  assert.match(mainSource, /class="admin-contact-qr-frame"/);
   assert.doesNotMatch(mainSource, /sidebarQrModal/);
   assert.doesNotMatch(mainSource, /openSidebarQrModal/);
   assert.doesNotMatch(mainSource, /class="sidebar-qr-actions"/);
@@ -146,11 +181,15 @@ test("planned recruitment theme progress discussion and faq entry features are w
   assert.match(apiSource, /adminUploadSidebarQr/);
   assert.match(mainSource, /state\.admin\.activeTab === 'system'/);
   assert.match(mainSource, /系统入口/);
-  assert.match(mainSource, /管理员可上传或更新常见问答底部二维码/);
+  assert.match(mainSource, /管理员可上传或更新联系管理员\/社区二维码/);
   assert.match(mainSource, /uploadSidebarQr/);
   assert.match(mainSource, /setSidebarQrUploadFile/);
   assert.match(stylesSource, /\.faq-list\s*\{/);
   assert.match(stylesSource, /\.faq-qr-section\s*\{/);
+  assert.match(stylesSource, /\.faq-qr-grid\s*\{/);
+  assert.match(stylesSource, /\.admin-contact-modal-backdrop\s*\{/);
+  assert.match(stylesSource, /\.admin-contact-modal\s*\{/);
+  assert.match(stylesSource, /\.admin-contact-qr-frame img\s*\{/);
   assert.match(stylesSource, /\.sidebar-qr-admin-grid\s*\{/);
   assert.doesNotMatch(stylesSource, /\.sidebar-qr-modal-backdrop/);
   assert.match(stylesSource, /\.confirm-modal-backdrop\s*\{[\s\S]*?z-index:\s*900;/);
@@ -245,7 +284,10 @@ test("self-related project cards align meta chips near the corner ribbon without
 });
 
 test("project interaction buttons use a compact responsive grid without stretching", () => {
-  assert.match(mainSource, /第一单位认领审批中/);
+  const max980Block = mediaRange("@media (max-width: 980px)", "@media (max-width: 640px)");
+
+  assert.doesNotMatch(mainSource, /第一单位认领审批中/);
+  assert.match(mainSource, /撤回认领第一单位/);
   assert.match(mainSource, /项目负责人审批中/);
   assert.match(mainSource, /claim-action-button/);
   assert.match(mainSource, /sponsor-action-button/);
@@ -258,12 +300,15 @@ test("project interaction buttons use a compact responsive grid without stretchi
   assert.match(stylesSource, /\.interaction-icon\s*\{[\s\S]*?flex:\s*0 0 auto;/);
   assert.match(stylesSource, /@media \(max-width:\s*980px\)\s*\{[\s\S]*?\.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(88px,\s*112px\)\);[\s\S]*?width:\s*auto;[\s\S]*?max-width:\s*720px;[\s\S]*?min-width:\s*min\(100%,\s*360px\);[\s\S]*?justify-content:\s*start;/);
   assert.doesNotMatch(stylesSource, /@media \(max-width:\s*980px\)\s*\{[\s\S]*?\.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/);
-  assert.doesNotMatch(stylesSource, /@media \(max-width:\s*980px\)\s*\{[\s\S]*?\.project-interaction-actions button\s*\{[\s\S]*?min-height:\s*42px;/);
+  assert.doesNotMatch(max980Block, /\.project-interaction-actions button\s*\{[\s\S]*?min-height:\s*42px;/);
   assert.match(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.project-card-footer\s*\{[\s\S]*?align-items:\s*stretch;[\s\S]*?flex-direction:\s*column;/);
+  assert.match(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.project-card-footer \.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[\s\S]*?width:\s*100%;[\s\S]*?max-width:\s*none;[\s\S]*?min-width:\s*0;/);
   assert.match(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[\s\S]*?width:\s*100%;[\s\S]*?max-width:\s*none;[\s\S]*?min-width:\s*0;[\s\S]*?justify-content:\s*stretch;/);
-  assert.doesNotMatch(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.project-interaction-actions button\s*\{[\s\S]*?min-height:\s*40px;/);
-  assert.match(stylesSource, /@media \(max-width:\s*380px\)\s*\{[\s\S]*?\.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*1fr;/);
-  assert.doesNotMatch(stylesSource, /@media \(max-width:\s*380px\)\s*\{[\s\S]*?\.project-interaction-actions button\s*\{[\s\S]*?min-height:\s*38px;/);
+  assert.match(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.project-progress-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[\s\S]*?width:\s*100%;[\s\S]*?max-width:\s*none;/);
+  assert.match(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.project-interaction-actions button\s*\{[\s\S]*?min-height:\s*40px;/);
+  assert.match(stylesSource, /@media \(max-width:\s*380px\)\s*\{[\s\S]*?\.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/);
+  assert.match(stylesSource, /@media \(max-width:\s*380px\)\s*\{[\s\S]*?\.project-card-footer \.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/);
+  assert.doesNotMatch(stylesSource, /@media \(max-width:\s*380px\)\s*\{[\s\S]*?\.project-interaction-actions\s*\{[\s\S]*?grid-template-columns:\s*1fr;/);
   assert.match(stylesSource, /\.project-pdf-actions \.ghost-button,\s*\.project-pdf-actions \.pdf-download-link,\s*\.project-pdf-actions \.pdf-view-link\s*\{[\s\S]*?min-height:\s*44px;/);
 });
 
@@ -510,7 +555,7 @@ test("project cards keep compact summary UI without hover status styles", () => 
   assert.match(mainSource, />supervisor_account<\/span>/);
   assert.match(mainSource, />workspace_premium<\/span>/);
   assert.match(mainSource, />volunteer_activism<\/span>/);
-  assert.match(mainSource, /@click\.stop="submitLike\(project\)"[\s\S]*?@click\.stop="toggleFollow\(project\)"[\s\S]*?@click\.stop="handleParticipationAction\(project\)"[\s\S]*?@click\.stop="submitLeadClaim\(project,\s*\$event\)"[\s\S]*?@click\.stop="submitPaperClaim\(project,\s*\$event\)"[\s\S]*?@click\.stop="openSponsorModal\(project,\s*'compute',\s*\$event\)"[\s\S]*?@click\.stop="openSponsorModal\(project,\s*'labor_fee',\s*\$event\)"/);
+  assert.match(mainSource, /@click\.stop="submitLike\(project\)"[\s\S]*?@click\.stop="toggleFollow\(project\)"[\s\S]*?@click\.stop="handleParticipationAction\(project\)"[\s\S]*?@click\.stop="submitLeadClaim\(project,\s*\$event\)"[\s\S]*?@click\.stop="submitPaperClaim\(project,\s*\$event\)"[\s\S]*?@click\.stop="submitSponsorAction\(project,\s*'compute',\s*\$event\)"[\s\S]*?@click\.stop="submitSponsorAction\(project,\s*'labor_fee',\s*\$event\)"/);
   assert.match(mainSource, /followButtonLabel\(project\)/);
   assert.match(mainSource, /leadClaimButtonLabel\(project\)/);
   assert.match(mainSource, /认领项目负责人/);
@@ -639,14 +684,16 @@ test("admin application approval keeps only interaction review in the approval p
   assert.match(mainSource, />任务管理<\/button>/);
   assert.doesNotMatch(mainSource, /prepareTaskForProject\(group\.project\)/);
   assert.doesNotMatch(mainSource, /reviewInteraction\(item,\s*'recorded'\)/);
-  assert.doesNotMatch(mainSource.match(/function reviewInteraction\(item,\s*status,\s*event = null\)[\s\S]*?\n    \}/)?.[0] || "", /window\.prompt/);
+  assert.doesNotMatch(mainSource.match(/async function reviewInteraction\(item,\s*status\)[\s\S]*?\n    \}/)?.[0] || "", /openReviewModal|window\.prompt|review_note/);
+  assert.match(mainSource, /api\.reviewAdminInteraction\(item\.type,\s*item\.id,\s*\{\s*status\s*\}\)/);
+  assert.match(mainSource, />不通过<\/button>/);
   assert.match(mainSource, /function openReviewModal\(item,\s*status,\s*event = null\)/);
   assert.match(mainSource, /function loadReviewContext\(item\)/);
   assert.match(mainSource, /function reviewContextSummary\(\)/);
   assert.match(mainSource, /class="review-context-panel"/);
   assert.match(mainSource, /审批上下文/);
   assert.match(mainSource, /function submitReviewModal\(\)/);
-  assert.match(mainSource, /拒绝申请时必须填写审核意见/);
+  assert.doesNotMatch(mainSource, /拒绝申请时必须填写审核意见/);
   assert.match(mainSource, /data-testid="admin-review-modal"/);
   assert.match(mainSource, /:data-testid="item\.isSponsorGroup \? 'admin-sponsor-group' : null"/);
   assert.match(mainSource, /reviewModalRef/);
@@ -680,7 +727,7 @@ test("project lifecycle actions are gated by project stage and review status", (
   assert.match(mainSource, /function isClaimPending\(request\)/);
   assert.match(mainSource, /function isClaimApproved\(request\)/);
   assert.match(mainSource, /async function withdrawLeadClaim\(project\)[\s\S]*?!request\?\.id \|\| !isClaimApproved\(request\)/);
-  assert.match(mainSource, /async function withdrawPaperClaim\(project\)[\s\S]*?!request\?\.id \|\| !isClaimApproved\(request\)/);
+  assert.match(mainSource, /async function withdrawPaperClaim\(project\)[\s\S]*?!request\?\.id \|\| !paperClaimCanWithdraw\(project\)/);
   assert.match(mainSource, /function claimRequestFromAvailability\(project,\s*claimType\)/);
   assert.match(mainSource, /function hasClaimAvailability\(project,\s*claimType\)/);
   assert.match(mainSource, /own_interaction_id/);
@@ -689,28 +736,31 @@ test("project lifecycle actions are gated by project stage and review status", (
   assert.match(mainSource, /reason_code:\s*"own_pending"/);
   assert.match(mainSource, /reason_code:\s*"own_approved"/);
   assert.match(mainSource, /if \(action === "pending"\)[\s\S]*?showClaimUnavailableFeedback\(event,\s*project,\s*"leader"\)/);
-  assert.match(mainSource, /if \(action === "pending"\)[\s\S]*?showClaimUnavailableFeedback\(event,\s*project,\s*"paper_first_unit"\)/);
+  assert.match(mainSource, /if \(action === "pending" \|\| action === "withdraw"\)[\s\S]*?await withdrawPaperClaim\(project\)/);
   assert.match(mainSource, /项目负责人审批中/);
-  assert.match(mainSource, /第一单位认领审批中/);
+  assert.doesNotMatch(mainSource, /第一单位认领审批中/);
   assert.match(mainSource, /撤回项目负责人认领/);
   assert.match(mainSource, /已撤回项目负责人认领/);
-  assert.match(mainSource, /撤回论文第一单位认领/);
+  assert.match(mainSource, /撤回认领第一单位/);
   assert.doesNotMatch(mainSource, /撤回第一单位/);
   assert.match(mainSource, /function markProjectLeadClaimWithdrawn\(project/);
   assert.match(mainSource, /async function openSponsorModal\(project,\s*sponsorType,\s*event = null,\s*options = \{\}\)/);
+  assert.match(mainSource, /async function submitSponsorAction\(project,\s*sponsorType,\s*event = null\)/);
   assert.match(mainSource, /QUICK_SPONSOR_TYPES = \["compute", "labor_fee"\]/);
   assert.doesNotMatch(mainSource, /v-model="state\.forms\.sponsor\.sponsor_types"/);
   assert.match(mainSource, /class="sponsor-popover"/);
-  assert.match(mainSource, /aria-controls="sponsor-popover"/);
-  assert.match(mainSource, /aria-expanded/);
-  assert.match(mainSource, /管理资助算力/);
-  assert.match(mainSource, /管理资助劳务/);
+  assert.doesNotMatch(mainSource, /aria-controls="sponsor-popover"/);
+  assert.doesNotMatch(mainSource, /aria-expanded="state\.sponsorModal/);
+  assert.doesNotMatch(mainSource, /管理资助算力/);
+  assert.doesNotMatch(mainSource, /管理资助劳务/);
+  assert.match(mainSource, /撤回资助算力/);
+  assert.match(mainSource, /撤回资助劳务/);
   assert.match(mainSource, /资助金额\/算力情况/);
   assert.match(mainSource, /sponsorRequestByType\(state\.sponsorModal\.project,\s*state\.forms\.sponsor\.sponsor_type\)/);
   assert.match(mainSource, /withdrawSponsorRequest\(state\.sponsorModal\.project,\s*sponsorRequestByType\(state\.sponsorModal\.project,\s*state\.forms\.sponsor\.sponsor_type\)\)/);
   assert.match(mainSource, /isWithdrawingSponsor,/);
   assert.match(mainSource, /isSponsorTypeActive\(state\.sponsorModal\.project,\s*state\.forms\.sponsor\.sponsor_type\)/);
-  assert.match(mainSource, /confirmText:\s*`撤回\$\{sponsorTypeButtonLabel\(targetRequest\.sponsor_type\)\}`/);
+  assert.doesNotMatch(mainSource, /confirmText:\s*`撤回\$\{sponsorTypeButtonLabel\(targetRequest\.sponsor_type\)\}`/);
   assert.doesNotMatch(mainSource, /requestsToWithdraw/);
   assert.match(stylesSource, /\.sponsor-popover \.sponsor-withdraw-button\.ghost-button\s*\{[\s\S]*?min-height:\s*44px;[\s\S]*?height:\s*auto;/);
   assert.doesNotMatch(mainSource, /<select v-model="state\.forms\.sponsor\.sponsor_type"/);
@@ -736,16 +786,18 @@ test("project lifecycle actions are gated by project stage and review status", (
   assert.match(mainSource, /window\.addEventListener\("resize",\s*handleSponsorPopoverViewportChange\)/);
   assert.match(mainSource, /window\.removeEventListener\("resize",\s*handleSponsorPopoverViewportChange\)/);
   assert.match(mainSource, /await refreshProjectStatus\(project\)/);
+  assert.match(mainSource, /\["undergrad_or_below", "master_student", "phd_student", "engineer"\]\.includes\(roleType\)\) return "学生";/);
   assert.match(mainSource, /if \(roleType === "phd_or_above"\) return "大学老师";/);
+  assert.doesNotMatch(mainSource, /if \(roleType === "engineer"\) return "AI工程师";/);
   assert.match(mainSource, /function participationRoleForCurrentUser\(\)[\s\S]*?return "学生";[\s\S]*?function markProjectInterestSubmitted/);
   assert.match(mainSource, /async function submitLeadClaim\(project,\s*event = null\)[\s\S]*?await refreshProjectStatus\(project\);[\s\S]*?async function withdrawLeadClaim/);
   assert.match(mainSource, /async function withdrawLeadClaim\(project\)[\s\S]*?await refreshProjectStatus\(project\);[\s\S]*?async function submitPaperClaim/);
   assert.doesNotMatch(mainSource, /async function withdrawParticipationRequest\(project\)[\s\S]*?openConfirmDialog[\s\S]*?async function submitLeadClaim/);
   assert.match(mainSource, /重新提交申请/);
-  assert.match(mainSource, /重新提交资助/);
+  assert.match(mainSource, /重新提交\$\{sponsorTypeButtonLabel\(row\.sponsor_type\)\}/);
   assert.match(mainSource, /handleApplicationAction\(row,\s*event = null\)/);
-  assert.match(mainSource, /openSponsorModal\(row\.project,\s*row\.sponsor_type,\s*event,/);
-  assert.match(mainSource, /previousReviewComment:\s*row\.review_comment/);
+  assert.match(mainSource, /submitSponsorAction\(row\.project,\s*row\.sponsor_type,\s*event\)/);
+  assert.doesNotMatch(mainSource, /previousReviewComment:\s*row\.review_comment/);
   assert.doesNotMatch(mainSource, /重新点赞/);
   assert.match(mainSource, /v-if="canReviewInteraction\(item\)"/);
   assert.match(mainSource, /只有待处理申请可以审核/);
@@ -805,7 +857,7 @@ test("platform admin sees sponsor buttons disabled with sponsor-specific hover r
   assert.match(mainSource, /'is-disabled':\s*!canClickSponsor\(project,\s*'compute'\)/);
   assert.match(mainSource, /:aria-disabled="sponsorButtonAriaDisabled\(project,\s*'compute'\)"/);
   assert.match(mainSource, /@mouseenter="showSponsorContactCard\(\$event,\s*project,\s*'compute'\)"/);
-  assert.match(mainSource, /@click\.stop="openSponsorModal\(project,\s*'compute',\s*\$event\)"/);
+  assert.match(mainSource, /@click\.stop="submitSponsorAction\(project,\s*'compute',\s*\$event\)"/);
   assert.match(mainSource, /showContactHoverCard\(event,\s*sponsorTypeButtonLabel\(sponsorType\),\s*\[[\s\S]*?platformAdminSponsorReason\(\)/);
 });
 
@@ -817,6 +869,9 @@ test("project contact hover cards are fixed viewport-safe overlays", () => {
   assert.match(mainSource, /async function showSponsorContactCard\(event,\s*project,\s*sponsorType\)/);
   assert.match(mainSource, /contactDetailText\(member\)/);
   assert.match(mainSource, /sponsorContactMembers\(groups,\s*sponsorType\)/);
+  assert.match(mainSource, /function sponsorStatusHint\(request\)/);
+  assert.match(mainSource, /审批中/);
+  assert.match(mainSource, /审批通过/);
   assert.match(mainSource, /flatMap\(\(group\)\s*=>\s*group\.members/);
   assert.match(mainSource, /detail:\s*contactWechatText\(member\)/);
   assert.match(mainSource, /name:\s*member\.uid/);
@@ -835,8 +890,8 @@ test("project progress page exposes the same core interaction actions as project
   assert.match(mainSource, /handleParticipationAction\(state\.projectProgress\.project\)/);
   assert.match(mainSource, /submitLeadClaim\(state\.projectProgress\.project,\s*\$event\)/);
   assert.match(mainSource, /submitPaperClaim\(state\.projectProgress\.project,\s*\$event\)/);
-  assert.match(mainSource, /openSponsorModal\(state\.projectProgress\.project,\s*'compute',\s*\$event\)/);
-  assert.match(mainSource, /openSponsorModal\(state\.projectProgress\.project,\s*'labor_fee',\s*\$event\)/);
+  assert.match(mainSource, /submitSponsorAction\(state\.projectProgress\.project,\s*'compute',\s*\$event\)/);
+  assert.match(mainSource, /submitSponsorAction\(state\.projectProgress\.project,\s*'labor_fee',\s*\$event\)/);
 });
 
 test("claim reason controls remain focusable when unavailable", () => {
@@ -1045,14 +1100,14 @@ test("small-screen controls keep touch targets and avoid duplicate theme control
   assert.match(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.topic-theme-strip\.single-row\s*\{[\s\S]*?margin-top:\s*8px;/);
 });
 
-test("sponsor modal uses two independent main-flow types without token checkbox flow", () => {
+test("quick sponsor actions use direct main-flow types without token checkbox flow", () => {
   assert.match(mainSource, /const QUICK_SPONSOR_TYPES = \["compute",\s*"labor_fee"\]/);
   assert.doesNotMatch(mainSource, /moreSponsorTypeOptions/);
   assert.doesNotMatch(mainSource, /更多资助类型/);
   assert.doesNotMatch(mainSource, /state\.forms\.sponsor\.show_more_types/);
   assert.doesNotMatch(mainSource, /sponsorPopoverTypes = \[\.\.\.QUICK_SPONSOR_TYPES,\s*"token"\]/);
   assert.doesNotMatch(stylesSource, /\.sponsor-more-toggle\s*\{/);
-  assert.match(mainSource, /openSponsorModal\(row\.project,\s*row\.sponsor_type,\s*event,/);
+  assert.match(mainSource, /submitSponsorAction\(row\.project,\s*row\.sponsor_type,\s*event\)/);
   assert.match(mainSource, /if \(!QUICK_SPONSOR_TYPES\.includes\(row\.sponsor_type\)\)\s*\{[\s\S]*?navigate\("project",\s*\{ id: row\.project\?\.id \}\);[\s\S]*?return;[\s\S]*?\}/);
 });
 

@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+from accounts.models import required_profile_missing_fields
+
 from .rbac import capabilities_for_user
 
 
@@ -33,6 +35,7 @@ def uid_only_user_payload(user):
 
 
 def profile_payload(profile):
+    missing_required_fields = required_profile_missing_fields(profile)
     return {
         "uid": profile.uid,
         "display_name": profile.display_name,
@@ -50,6 +53,8 @@ def profile_payload(profile):
         "bio": profile.bio,
         "credit_balance": profile.credit_balance,
         "reputation_score": profile.reputation_score,
+        "required_fields_missing": missing_required_fields,
+        "services_available": not missing_required_fields,
         "created_at": profile.created_at,
         "updated_at": profile.updated_at,
     }
@@ -306,12 +311,14 @@ def interest_payload(interest):
 
 
 def claim_payload(claim):
+    claimed_unit_name = getattr(claim, "claimed_unit_name", "") or ""
     return {
         "id": claim.id,
         "project": project_summary_payload(claim.project),
         "claim_type": claim.claim_type,
         "claim_type_label": claim.get_claim_type_display(),
-        "claimed_unit_name": getattr(claim, "claimed_unit_name", ""),
+        "claimed_unit_name": claimed_unit_name,
+        "claimed_unit_name_display": claimed_unit_name or "未填写",
         "message": claim.message,
         "status": claim.status,
         "status_label": claim.get_status_display(),
