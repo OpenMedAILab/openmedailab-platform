@@ -15,6 +15,7 @@ export default defineConfig({
   },
   projects: [
     { name: "desktop-1440", use: { viewport: { width: 1440, height: 1000 } } },
+    { name: "narrow-960", use: { viewport: { width: 960, height: 1000 } } },
     { name: "tablet-768", use: { viewport: { width: 768, height: 1000 } } },
     { name: "mobile-360", use: { viewport: { width: 360, height: 740 }, isMobile: true } },
     { name: "mobile-390", use: { ...devices["Pixel 5"], viewport: { width: 390, height: 844 } } },
