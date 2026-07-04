@@ -208,6 +208,55 @@ a {
   white-space: nowrap;
 }
 
+.credit-balance-shortcut {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 54px;
+  padding: 0 12px;
+  border: 1px solid rgba(20, 184, 166, 0.24);
+  border-radius: 8px;
+  background:
+    linear-gradient(135deg, rgba(232, 247, 244, 0.98), rgba(255, 255, 255, 0.96)),
+    radial-gradient(circle at 0% 0%, rgba(20, 184, 166, 0.16), transparent 42%);
+  color: #0f766e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 12px 26px -22px rgba(15, 118, 110, 0.5);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.credit-balance-shortcut:hover,
+.credit-balance-shortcut:focus-visible {
+  border-color: rgba(20, 184, 166, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.84), 0 16px 30px -22px rgba(15, 118, 110, 0.72);
+  transform: translateY(-1px);
+}
+
+.credit-balance-shortcut .material-symbols-rounded {
+  flex: 0 0 auto;
+  font-size: 22px;
+}
+
+.credit-balance-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  text-align: left;
+  line-height: 1.05;
+}
+
+.credit-balance-shortcut small {
+  color: #4f807c;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.credit-balance-shortcut strong {
+  color: #0f172a;
+  font-size: 20px;
+  font-weight: 900;
+}
+
 .profile-menu {
   position: relative;
   display: flex;
@@ -4416,6 +4465,10 @@ code {
     width: auto;
   }
 
+  .credit-balance-shortcut {
+    min-width: 128px;
+  }
+
   .main-nav {
     flex-direction: row;
   }
@@ -4708,6 +4761,20 @@ code {
 
   .account-area {
     gap: 8px;
+  }
+
+  .credit-balance-shortcut {
+    min-height: 40px;
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .credit-balance-shortcut .material-symbols-rounded {
+    font-size: 20px;
+  }
+
+  .credit-balance-shortcut strong {
+    font-size: 18px;
   }
 
   .theme-strip,

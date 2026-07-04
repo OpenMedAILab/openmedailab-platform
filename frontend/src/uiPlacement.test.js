@@ -197,6 +197,17 @@ test("topbar account actions are consolidated into the profile menu", () => {
   assert.match(mainSource, /@click="logout\(\); closeProfileMenu\(\); \$event\.currentTarget\.blur\(\)"/);
 });
 
+test("signed-in homepage exposes a compact credit balance shortcut", () => {
+  assert.match(mainSource, /v-if="state\.user"\s+class="credit-balance-shortcut"/);
+  assert.match(mainSource, /aria-label="当前积分"/);
+  assert.match(mainSource, /state\.workspaceTab = 'overview'; navigate\('dashboard'\)/);
+  assert.match(mainSource, /state\.user\.profile\?\.credit_balance \?\? 0/);
+  assert.match(mainSource, />积分</);
+  assert.match(stylesSource, /\.credit-balance-shortcut\s*\{[\s\S]*?border:\s*1px solid rgba\(20,\s*184,\s*166,\s*0\.24\);[\s\S]*?background:/);
+  assert.match(stylesSource, /\.credit-balance-shortcut strong\s*\{[\s\S]*?font-size:\s*20px;/);
+  assert.match(stylesSource, /@media \(max-width:\s*640px\)\s*\{[\s\S]*?\.credit-balance-shortcut\s*\{[\s\S]*?min-height:\s*40px;[\s\S]*?padding:\s*0 12px;/);
+});
+
 test("project cards and headers keep small-screen overflow guards", () => {
   assert.match(stylesSource, /\.project-title-link\s*\{[\s\S]*?overflow-wrap:\s*anywhere;/);
   assert.match(stylesSource, /\.section-head h1\s*\{[\s\S]*?overflow-wrap:\s*anywhere;/);

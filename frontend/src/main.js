@@ -5786,6 +5786,20 @@ const App = {
         <div class="account-area">
           <button class="version-button" type="button" @click="openReleaseModal">v{{ state.meta.release?.version || '0.0.0' }}</button>
           <span class="site-micro-stats" aria-label="平台统计">注册 {{ platformStats.registered_user_count || 0 }} · 在线 {{ platformStats.online_user_count || 0 }}</span>
+          <button
+            v-if="state.user"
+            class="credit-balance-shortcut"
+            type="button"
+            aria-label="当前积分"
+            title="查看积分和流水"
+            @click="state.workspaceTab = 'overview'; navigate('dashboard'); closeProfileMenu()"
+          >
+            <span class="material-symbols-rounded" aria-hidden="true">toll</span>
+            <span class="credit-balance-copy">
+              <small>积分</small>
+              <strong>{{ state.user.profile?.credit_balance ?? 0 }}</strong>
+            </span>
+          </button>
           <div
             v-if="state.user"
             class="profile-menu"
