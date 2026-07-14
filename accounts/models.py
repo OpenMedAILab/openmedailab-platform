@@ -62,7 +62,6 @@ STUDENT_TEAM_ROLE_TYPES = {
     RoleType.UNDERGRAD_OR_BELOW,
     RoleType.MASTER_STUDENT,
     RoleType.PHD_STUDENT,
-    RoleType.ENGINEER,
 }
 
 

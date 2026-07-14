@@ -15,6 +15,7 @@ class ParticipationRole(models.TextChoices):
     STUDENT = "学生", "学生"
     TEACHER = "大学老师", "大学老师"
     LEADER = "Leader", "Leader"
+    ENGINEER = "工程师", "工程师"
     AI_ENGINEER = "AI工程师", "AI 工程师"
     STATISTICIAN = "医学统计", "医学统计"
     LITERATURE = "文献整理", "文献整理"
@@ -34,6 +35,7 @@ class AuthorshipIntent(models.TextChoices):
 
 class ClaimType(models.TextChoices):
     LEADER = "leader", "认领项目负责人"
+    PROJECT_MANAGER = "project_manager", "申请项目经理"
     PAPER_FIRST_UNIT = "paper_first_unit", "认领课题（论文第一单位）"
     EXPERIMENT = "experiment", "认领实验"
     LITERATURE = "literature", "认领文献整理"
@@ -151,7 +153,7 @@ class ProjectClaimIntent(models.Model):
             models.UniqueConstraint(
                 fields=["project", "claim_type"],
                 condition=models.Q(
-                    claim_type__in=[ClaimType.LEADER, ClaimType.PAPER_FIRST_UNIT],
+                    claim_type__in=[ClaimType.LEADER, ClaimType.PROJECT_MANAGER, ClaimType.PAPER_FIRST_UNIT],
                     status=InteractionStatus.APPROVED,
                 ),
                 name="unique_active_review_claim_slot",

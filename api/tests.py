@@ -434,7 +434,7 @@ class ApiTests(TestCase):
             (doctor, {"doctor"}),
             (student, {"student"}),
             (mentor, {"mentor"}),
-            (engineer_student, {"student"}),
+            (engineer_student, {"engineer"}),
             (leader_interest, {"leader"}),
             (leader_claim, {"leader"}),
             (paper_only, set()),
@@ -2110,12 +2110,32 @@ class ApiTests(TestCase):
         self.assertTrue(roles["doctor"]["overfilled"])
         self.assertEqual(roles["doctor"]["status"], "overfilled")
         self.assertTrue(roles["student"]["ready"])
-        self.assertEqual(roles["student"]["count"], 2)
-        self.assertTrue(roles["student"]["overfilled"])
-        self.assertEqual(roles["student"]["status"], "overfilled")
+        self.assertEqual(roles["student"]["count"], 1)
+        self.assertFalse(roles["student"]["overfilled"])
+        self.assertEqual(roles["student"]["status"], "ready")
+        self.assertTrue(roles["engineer"]["ready"])
+        self.assertEqual(roles["engineer"]["count"], 1)
         self.assertFalse(roles["leader"]["ready"])
         self.assertFalse(roles["leader"]["overfilled"])
         self.assertEqual(roles["leader"]["status"], "missing")
+
+    def test_team_status_counts_engineers_separately_from_students(self):
+        student = User.objects.create_user(username="separatestudent", password="StrongPass12345")
+        student.profile.role_type = RoleType.UNDERGRAD_OR_BELOW
+        student.profile.save(update_fields=["role_type", "updated_at"])
+        engineer = User.objects.create_user(username="separateengineer", password="StrongPass12345")
+        engineer.profile.role_type = RoleType.ENGINEER
+        engineer.profile.save(update_fields=["role_type", "updated_at"])
+        ProjectInterest.objects.create(project=self.project, user=student, role="学生", status=InteractionStatus.APPROVED)
+        ProjectInterest.objects.create(project=self.project, user=engineer, role="工程师", status=InteractionStatus.APPROVED)
+
+        roles = {item["key"]: item for item in self.project.team_status["required_roles"]}
+
+        self.assertEqual(roles["student"]["count"], 1)
+        self.assertTrue(roles["student"]["ready"])
+        self.assertEqual(roles["engineer"]["count"], 1)
+        self.assertTrue(roles["engineer"]["ready"])
+        self.assertEqual(self.project.team_status["roles"]["工程师"], 1)
 
     def test_admin_can_reorder_themes_with_audit(self):
         second = Theme.objects.create(name="ROP", slug="rop", sort_order=20, is_active=False)
@@ -2860,6 +2880,27 @@ class ApiTests(TestCase):
         )
         self.assertEqual(teacher_response.status_code, 201)
         self.assertEqual(ProjectInterest.objects.get(user=teacher, project=self.project).role, "大学老师")
+
+        engineer = User.objects.create_user(username="engineerparticipant", email="engineer-participant@example.com", password="StrongPass12345")
+        engineer.profile.role_type = RoleType.ENGINEER
+        engineer.profile.save(update_fields=["role_type", "updated_at"])
+        self.client.force_login(engineer)
+        engineer_response = self.post_json(
+            f"/api/projects/{self.project.pk}/interest/",
+            {
+                "role": "工程师",
+                "available_hours_per_week": 4,
+                "message": "参与开放课题协作",
+                "authorship_intention": "contribution",
+            },
+        )
+        self.assertEqual(engineer_response.status_code, 201)
+        self.assertEqual(ProjectInterest.objects.get(user=engineer, project=self.project).role, "工程师")
+        self.project.refresh_from_db()
+        engineer_role = next(role for role in self.project.team_status["required_roles"] if role["key"] == "engineer")
+        student_role = next(role for role in self.project.team_status["required_roles"] if role["key"] == "student")
+        self.assertEqual(engineer_role["count"], 1)
+        self.assertEqual(student_role["count"], 1)
 
         self.client.force_login(applicant)
 
@@ -3622,6 +3663,128 @@ class ApiTests(TestCase):
         )
         self.assertEqual(released_unit_response.status_code, 201)
         self.assertEqual(released_unit_response.json()["data"]["claimed_unit_name"], "北京协和医院")
+
+    def test_project_manager_claim_grants_scoped_project_admin_access(self):
+        manager = User.objects.create_user(username="projectmanager", email="project-manager@example.com", password="StrongPass12345")
+        other_manager = User.objects.create_user(username="otherprojectmanager", email="other-project-manager@example.com", password="StrongPass12345")
+        leader_candidate = User.objects.create_user(username="managedleader", email="managed-leader@example.com", password="StrongPass12345")
+        other_project = Project.objects.create(
+            topic_id=2,
+            title="其他课题",
+            summary="不应被当前项目经理管理。",
+            problem_statement="其他问题",
+            clinical_endpoint="其他终点",
+            existing_foundation="其他基础",
+            theme=self.theme,
+            stage=ProjectStage.OPEN_RECRUITING,
+            is_public=True,
+        )
+
+        self.client.force_login(manager)
+        claim_response = self.post_json(
+            f"/api/projects/{self.project.pk}/claim/",
+            {"claim_type": "project_manager", "message": "申请担任项目经理"},
+        )
+        self.assertEqual(claim_response.status_code, 201)
+        manager_claim = ProjectClaimIntent.objects.get(user=manager, project=self.project, claim_type="project_manager")
+        self.assertEqual(manager_claim.status, InteractionStatus.PENDING)
+
+        self.client.force_login(other_manager)
+        second_claim_response = self.post_json(
+            f"/api/projects/{self.project.pk}/claim/",
+            {"claim_type": "project_manager", "message": "另一个项目经理申请"},
+        )
+        self.assertEqual(second_claim_response.status_code, 201)
+        second_manager_claim = ProjectClaimIntent.objects.get(user=other_manager, project=self.project, claim_type="project_manager")
+
+        self.login_platform_admin()
+        review_response = self.patch_json(
+            f"/api/admin/interactions/claim/{manager_claim.pk}/status/",
+            {"status": "approved", "review_note": "项目经理通过"},
+        )
+        self.assertEqual(review_response.status_code, 200)
+        manager_claim.refresh_from_db()
+        second_manager_claim.refresh_from_db()
+        self.assertEqual(manager_claim.status, InteractionStatus.APPROVED)
+        self.assertEqual(second_manager_claim.status, InteractionStatus.REJECTED)
+
+        ProjectClaimIntent.objects.create(
+            user=leader_candidate,
+            project=self.project,
+            claim_type=ClaimType.LEADER,
+            status=InteractionStatus.PENDING,
+            message="申请负责人",
+        )
+        ProjectClaimIntent.objects.create(
+            user=leader_candidate,
+            project=other_project,
+            claim_type=ClaimType.LEADER,
+            status=InteractionStatus.PENDING,
+            message="申请其他课题负责人",
+        )
+        managed_contribution = Contribution.objects.create(
+            user=leader_candidate,
+            project=self.project,
+            title="本项目成果",
+            description="项目经理应可查看和审核。",
+            status=ContributionStatus.SUBMITTED,
+        )
+        other_contribution = Contribution.objects.create(
+            user=leader_candidate,
+            project=other_project,
+            title="其他项目成果",
+            description="项目经理不应越权查看。",
+            status=ContributionStatus.SUBMITTED,
+        )
+
+        self.client.force_login(manager)
+        list_response = self.client.get("/api/admin/projects/?page_size=20")
+        self.assertEqual(list_response.status_code, 200)
+        self.assertEqual([item["id"] for item in list_response.json()["data"]["results"]], [self.project.pk])
+
+        update_response = self.patch_json(
+            f"/api/admin/projects/{self.project.pk}/",
+            {"summary": "项目经理更新后的摘要"},
+        )
+        self.assertEqual(update_response.status_code, 200)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.summary, "项目经理更新后的摘要")
+
+        forbidden_response = self.patch_json(
+            f"/api/admin/projects/{other_project.pk}/",
+            {"summary": "不能修改其他课题"},
+        )
+        self.assertEqual(forbidden_response.status_code, 403)
+
+        interaction_list_response = self.client.get("/api/admin/interactions/?type=claim&status=pending&page_size=20")
+        self.assertEqual(interaction_list_response.status_code, 200)
+        self.assertEqual(
+            {row["project"]["id"] for row in interaction_list_response.json()["data"]["results"]},
+            {self.project.pk},
+        )
+        contribution_list_response = self.client.get("/api/admin/contributions/?page_size=20")
+        self.assertEqual(contribution_list_response.status_code, 200)
+        self.assertEqual(
+            {row["id"] for row in contribution_list_response.json()["data"]["results"]},
+            {managed_contribution.pk},
+        )
+        forbidden_contribution_response = self.client.get(f"/api/admin/contributions/{other_contribution.pk}/")
+        self.assertEqual(forbidden_contribution_response.status_code, 404)
+        contribution_review_response = self.patch_json(
+            f"/api/admin/contributions/{managed_contribution.pk}/review/",
+            {"status": "approved", "review_comment": "项目经理确认成果", "grant_reward": False},
+        )
+        self.assertEqual(contribution_review_response.status_code, 200)
+        managed_contribution.refresh_from_db()
+        self.assertEqual(managed_contribution.status, ContributionStatus.APPROVED)
+        leader_claim = ProjectClaimIntent.objects.get(user=leader_candidate, project=self.project, claim_type=ClaimType.LEADER)
+        manager_review_response = self.patch_json(
+            f"/api/admin/interactions/claim/{leader_claim.pk}/status/",
+            {"status": "approved", "review_note": "项目经理审批负责人"},
+        )
+        self.assertEqual(manager_review_response.status_code, 200)
+        leader_claim.refresh_from_db()
+        self.assertEqual(leader_claim.status, InteractionStatus.APPROVED)
 
     def test_paper_first_unit_claim_allows_empty_profile_organization(self):
         user = User.objects.create_user(username="emptyunitclaimant", email="emptyunitclaimant@example.com", password="StrongPass12345")

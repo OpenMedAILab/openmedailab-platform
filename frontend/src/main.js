@@ -201,6 +201,7 @@ const state = reactive({
   participationProjectIds: [],
   participationRequestsByProjectId: {},
   claimRequestsByProjectId: {},
+  projectManagerClaimRequestsByProjectId: {},
   paperClaimRequestsByProjectId: {},
   sponsorRequestsByProjectId: {},
   submittingParticipationProjectIds: [],
@@ -208,6 +209,8 @@ const state = reactive({
   submittingLikeProjectIds: [],
   submittingLeadClaimProjectIds: [],
   withdrawingLeadClaimProjectIds: [],
+  submittingProjectManagerClaimProjectIds: [],
+  withdrawingProjectManagerClaimProjectIds: [],
   submittingPaperClaimProjectIds: [],
   withdrawingPaperClaimProjectIds: [],
   submittingSponsorProjectIds: [],
@@ -341,6 +344,7 @@ const state = reactive({
     passwordChange: { password1: "", password2: "" },
     participation: { authorship_intention: "contribution", message: "" },
     leadClaim: { message: "", error: "", previous_review_comment: "" },
+    projectManagerClaim: { message: "", error: "", previous_review_comment: "" },
     paperClaim: { claimed_unit_name: "", message: "", error: "", previous_review_comment: "" },
     sponsor: { sponsor_type: "compute", note: "", previous_review_comment: "" },
     creditTransfer: { target_uid: "", amount: 50, reason: "" },
@@ -359,6 +363,11 @@ const state = reactive({
     submitting: false
   },
   leadClaimModal: {
+    open: false,
+    project: null,
+    submitting: false
+  },
+  projectManagerClaimModal: {
     open: false,
     project: null,
     submitting: false
@@ -471,6 +480,19 @@ const App = {
         { title: "个人资料", value: state.user?.profile?.role_type_label || "去完善", tab: "profile" }
       ];
     });
+    const adminTabItems = computed(() => {
+      const items = [{ tab: "overview", label: "总览" }];
+      if (canReviewAnyInteraction()) items.push({ tab: "interactions", label: "申请审批" });
+      if (canReviewAnyContribution()) items.push({ tab: "contributions", label: "任务管理" });
+      if (canManageAnyProject()) items.push({ tab: "projects", label: "课题管理" });
+      if (can("manage_themes")) items.push({ tab: "themes", label: "主题管理" });
+      if (can("manage_users")) items.push({ tab: "users", label: "用户管理" });
+      if (can("view_admin_console") && can("manage_themes")) items.push({ tab: "system", label: "系统入口" });
+      if (can("manage_projects") && can("manage_themes")) items.push({ tab: "backup", label: "备份恢复" });
+      if (can("view_audit_logs")) items.push({ tab: "audit", label: "审计日志" });
+      return items;
+    });
+    const adminTabSet = computed(() => new Set(adminTabItems.value.map((item) => item.tab)));
     const adminOverviewCards = computed(() => [
       { title: "用户", value: state.admin.overview?.counts?.users || 0, tab: "users" },
       { title: "课题", value: state.admin.overview?.counts?.projects || 0, tab: "projects" },
@@ -480,7 +502,7 @@ const App = {
       { title: "系统入口", value: "二维码", tab: "system" },
       { title: "备份恢复", value: "ZIP", tab: "backup" },
       { title: "审计日志", value: state.admin.overview?.counts?.audit_logs || 0, tab: "audit" }
-    ]);
+    ].filter((card) => adminTabSet.value.has(card.tab)));
     const projectProgressDocuments = computed(() => state.projectProgress.documents || []);
     const projectProgressTimelineItems = computed(() => state.projectProgress.timeline || []);
     const releaseLatest = computed(() => latestRelease(state.meta.release));
@@ -492,6 +514,7 @@ const App = {
     const confirmDialogRef = ref(null);
     const participationModalRef = ref(null);
     const leadClaimModalRef = ref(null);
+    const projectManagerClaimModalRef = ref(null);
     const paperClaimModalRef = ref(null);
     const sponsorModalRef = ref(null);
     const reviewModalRef = ref(null);
@@ -515,6 +538,7 @@ const App = {
       state.contributionModal.open ||
       state.participationModal.open ||
       state.leadClaimModal.open ||
+      state.projectManagerClaimModal.open ||
       state.paperClaimModal.open ||
       state.sponsorModal.open ||
       state.admin.reviewModal.open
@@ -833,7 +857,7 @@ const App = {
     }
 
     async function moderateProjectDiscussion(discussion, status = "hidden") {
-      if (!discussion?.id || !can("manage_projects")) return;
+      if (!discussion?.id || !canManageProject(discussion)) return;
       state.projectProgress.moderatingDiscussionId = discussion.id;
       try {
         await api.moderateProjectDiscussion(discussion.id, {
@@ -851,7 +875,7 @@ const App = {
 
     function canManageDiscussion(discussion) {
       const uid = state.user?.profile?.uid;
-      return Boolean(uid && discussion?.author?.uid === uid) || can("manage_projects");
+      return Boolean(uid && discussion?.author?.uid === uid) || canManageProject(discussion);
     }
 
     async function loadDashboard() {
@@ -896,6 +920,7 @@ const App = {
         .filter((id) => !state.unlikedProjectIds.includes(id));
       state.participationRequestsByProjectId = participationRequestsByProject(data.interests || []);
       state.claimRequestsByProjectId = claimRequestsByProject(data.claims || [], "leader");
+      state.projectManagerClaimRequestsByProjectId = claimRequestsByProject(data.claims || [], "project_manager");
       state.paperClaimRequestsByProjectId = claimRequestsByProject(data.claims || [], "paper_first_unit");
       state.sponsorRequestsByProjectId = sponsorRequestsByProject(data.sponsors || []);
       state.participationProjectIds = Object.values(state.participationRequestsByProjectId)
@@ -1149,13 +1174,16 @@ const App = {
 
     function canWithdrawApplication(row) {
       if (!row?.id) return false;
-      if (row.type === "claim") return row.claim_type === "paper_first_unit" && ["pending", "approved"].includes(row.status);
+      if (row.type === "claim" && row.claim_type === "paper_first_unit") return ["pending", "approved"].includes(row.status);
+      if (row.type === "claim" && row.claim_type === "project_manager") return row.status === "approved";
+      if (row.type === "claim") return false;
       return ["pending", "approved"].includes(row.status);
     }
 
     function applicationActionLabel(row) {
       if (canWithdrawApplication(row)) {
         if (row.type === "claim" && row.claim_type === "paper_first_unit") return "撤回认领第一单位";
+        if (row.type === "claim" && row.claim_type === "project_manager") return "撤回项目经理申请";
         if (row.type === "sponsor" && row.sponsor_type === "compute") return "撤回资助算力";
         if (row.type === "sponsor" && row.sponsor_type === "labor_fee") return "撤回资助劳务";
         return row.type === "sponsor" ? "撤回资助意向" : "取消参与";
@@ -1163,6 +1191,7 @@ const App = {
       if (row?.status === "rejected" && row.type === "sponsor") {
         return QUICK_SPONSOR_TYPES.includes(row.sponsor_type) ? `重新提交${sponsorTypeButtonLabel(row.sponsor_type)}` : "查看课题";
       }
+      if (row?.status === "rejected" && row.type === "claim" && row.claim_type === "project_manager") return "重新申请项目经理";
       if (row?.status === "rejected" && row.type === "claim" && row.claim_type === "paper_first_unit") return "重新认领第一单位";
       if (row?.status === "rejected") return "重新提交申请";
       return "查看课题";
@@ -1177,6 +1206,10 @@ const App = {
       if (row.status === "rejected") {
         if (row.type === "claim" && row.claim_type === "leader") {
           openLeadClaimModal(row.project, event, row);
+          return;
+        }
+        if (row.type === "claim" && row.claim_type === "project_manager") {
+          openProjectManagerClaimModal(row.project, event, row);
           return;
         }
         if (row.type === "claim" && row.claim_type === "paper_first_unit") {
@@ -1622,9 +1655,14 @@ const App = {
       if (!can("view_admin_console")) return;
       state.loading = true;
       try {
-        const [overview, themes] = await Promise.all([api.adminOverview(), api.adminThemes()]);
+        const overview = await api.adminOverview();
         state.admin.overview = overview;
-        resetThemeSortState(themes.results || []);
+        if (can("manage_themes")) {
+          const themes = await api.adminThemes();
+          resetThemeSortState(themes.results || []);
+        } else {
+          resetThemeSortState(state.meta.themes || []);
+        }
         await loadActiveAdminTab();
       } catch (error) {
         showToast(error.message);
@@ -1639,8 +1677,8 @@ const App = {
     }
 
     async function loadActiveAdminTab() {
-      if (!ADMIN_TABS.has(state.admin.activeTab)) {
-        state.admin.activeTab = "overview";
+      if (!ADMIN_TABS.has(state.admin.activeTab) || !adminTabSet.value.has(state.admin.activeTab)) {
+        state.admin.activeTab = adminTabItems.value[0]?.tab || "overview";
       }
       if (state.admin.activeTab === "overview") return;
       if (state.admin.activeTab === "projects") await loadAdminProjects({ reset: true });
@@ -1878,6 +1916,7 @@ const App = {
       state.participationProjectIds = [];
       state.participationRequestsByProjectId = {};
       state.claimRequestsByProjectId = {};
+      state.projectManagerClaimRequestsByProjectId = {};
       state.paperClaimRequestsByProjectId = {};
       state.sponsorRequestsByProjectId = {};
       state.myProjects = [];
@@ -1890,11 +1929,14 @@ const App = {
       state.submittingLikeProjectIds = [];
       state.submittingLeadClaimProjectIds = [];
       state.withdrawingLeadClaimProjectIds = [];
+      state.submittingProjectManagerClaimProjectIds = [];
+      state.withdrawingProjectManagerClaimProjectIds = [];
       state.submittingPaperClaimProjectIds = [];
       state.withdrawingPaperClaimProjectIds = [];
       state.submittingSponsorProjectIds = [];
       state.withdrawingSponsorProjectIds = [];
       closeLeadClaimModal(true);
+      closeProjectManagerClaimModal(true);
       closePaperClaimModal(true);
       closeSponsorModal(true);
       closeReviewModal(true);
@@ -2324,6 +2366,94 @@ const App = {
       }
     }
 
+    async function submitProjectManagerClaim(project, event = null) {
+      const action = claimAvailabilityAction(project, "project_manager");
+      if (action === "unavailable") {
+        showClaimUnavailableFeedback(event, project, "project_manager");
+        return;
+      }
+      if (action === "pending") {
+        showClaimUnavailableFeedback(event, project, "project_manager");
+        return;
+      }
+      if (!ensureLogin()) return;
+      if (action === "withdraw") {
+        await withdrawProjectManagerClaim(project);
+        return;
+      }
+      if (isProjectManagerClaimed(project) || isSubmittingProjectManagerClaim(project) || isWithdrawingProjectManagerClaim(project)) return;
+      openProjectManagerClaimModal(project, event);
+    }
+
+    function openProjectManagerClaimModal(project, event = null, previousOverride = null) {
+      closeMutuallyExclusiveModals("projectManagerClaim");
+      const previous = previousOverride || projectManagerClaimRequestForProject(project);
+      state.forms.projectManagerClaim = {
+        message: previous?.message || "",
+        error: "",
+        previous_review_comment: previous?.status === "rejected" ? previous.review_comment || "" : ""
+      };
+      state.projectManagerClaimModal.open = true;
+      state.projectManagerClaimModal.project = project;
+      openModalWithFocus(projectManagerClaimModalRef, event?.currentTarget || null);
+    }
+
+    function closeProjectManagerClaimModal(force = false) {
+      if (state.projectManagerClaimModal.submitting && !force) return;
+      state.projectManagerClaimModal.open = false;
+      state.projectManagerClaimModal.project = null;
+      state.forms.projectManagerClaim.error = "";
+      restoreLastModalTrigger();
+    }
+
+    async function submitProjectManagerClaimModal() {
+      const project = state.projectManagerClaimModal.project;
+      if (!project?.id) return;
+      if (!ensureLogin()) return;
+      const message = String(state.forms.projectManagerClaim.message || "").trim();
+      state.submittingProjectManagerClaimProjectIds = addUniqueId(state.submittingProjectManagerClaimProjectIds, project.id);
+      state.projectManagerClaimModal.submitting = true;
+      try {
+        const claim = await api.claim(project.id, { claim_type: "project_manager", message: message || "申请担任项目经理" });
+        markProjectManagerClaimed(project, claim);
+        invalidateProjectStatusCard(project.id);
+        await refreshProjectStatus(project);
+        showToast(claim?.status === "approved" ? "项目经理申请已通过" : "项目经理申请已提交审核");
+        closeProjectManagerClaimModal(true);
+      } catch (error) {
+        state.forms.projectManagerClaim.error = error.message || "项目经理申请失败";
+        showToast(error.message || "项目经理申请失败");
+      } finally {
+        state.projectManagerClaimModal.submitting = false;
+        state.submittingProjectManagerClaimProjectIds = removeId(state.submittingProjectManagerClaimProjectIds, project.id);
+      }
+    }
+
+    async function withdrawProjectManagerClaim(project) {
+      if (!ensureLogin()) return;
+      const request = projectManagerClaimRequestForProject(project);
+      if (!request?.id || !isClaimApproved(request)) {
+        showToast("没有可撤回的项目经理申请");
+        return;
+      }
+      state.withdrawingProjectManagerClaimProjectIds = addUniqueId(state.withdrawingProjectManagerClaimProjectIds, project.id);
+      try {
+        const withdrawn = await api.withdrawInteraction("claim", request.id, { reason: "用户主动撤回项目经理申请" });
+        markProjectManagerClaimWithdrawn(project, withdrawn || request);
+        invalidateProjectStatusCard(project.id);
+        await refreshProjectStatus(project);
+        showToast("已撤回项目经理申请");
+        if (state.user) {
+          await loadFavorites({ force: true });
+          state.rbac = await api.rbac();
+        }
+      } catch (error) {
+        showToast(error.message || "撤回项目经理申请失败");
+      } finally {
+        state.withdrawingProjectManagerClaimProjectIds = removeId(state.withdrawingProjectManagerClaimProjectIds, project.id);
+      }
+    }
+
     async function submitPaperClaim(project, event = null) {
       const action = claimAvailabilityAction(project, "paper_first_unit");
       if (action === "unavailable") {
@@ -2618,6 +2748,7 @@ const App = {
         invalidateProjectStatusCard(item.project?.id);
         showToast("已撤回");
         await loadDashboard();
+        state.rbac = await api.rbac();
       } catch (error) {
         showToast(error.message);
       }
@@ -2626,7 +2757,8 @@ const App = {
     function participationRoleForCurrentUser() {
       const roleType = state.user?.profile?.role_type || "";
       if (roleType === "doctor") return "医生";
-      if (["undergrad_or_below", "master_student", "phd_student", "engineer"].includes(roleType)) return "学生";
+      if (["undergrad_or_below", "master_student", "phd_student"].includes(roleType)) return "学生";
+      if (roleType === "engineer") return "工程师";
       if (roleType === "phd_or_above") return "大学老师";
       return "学生";
     }
@@ -2755,6 +2887,69 @@ const App = {
       projectTargets(id, project).forEach((item) => {
         clearProjectAvailability(item, "leader");
         clearProjectLeadClaimViewerState(item);
+      });
+    }
+
+    function markProjectManagerClaimed(project, claim = null) {
+      const id = project?.id || claim?.project?.id;
+      if (!id) return;
+      const savedClaim = {
+        ...(claim || {}),
+        id: claim?.id || `local-project-manager-claim-${id}`,
+        project: claim?.project || project,
+        claim_type: claim?.claim_type || "project_manager",
+        claim_type_label: claim?.claim_type_label || "申请项目经理",
+        status: claim?.status || "pending",
+        status_label: claim?.status_label || "待处理"
+      };
+      state.projectManagerClaimRequestsByProjectId = {
+        ...state.projectManagerClaimRequestsByProjectId,
+        [id]: savedClaim
+      };
+      projectTargets(id, project).forEach((item) => {
+        applyProjectClaimAvailability(item, savedClaim);
+        const claimTypes = new Set(item.viewer_state?.claim_types || []);
+        const teamRoleKeys = new Set(item.viewer_state?.team_role_keys || []);
+        claimTypes.add(savedClaim.claim_type);
+        teamRoleKeys.add("project_manager");
+        item.viewer_state = {
+          ...(item.viewer_state || {}),
+          claim_types: Array.from(claimTypes),
+          team_role_keys: Array.from(teamRoleKeys),
+          relationship_labels: [
+            ...new Set([
+              ...(item.viewer_state?.relationship_labels || []),
+              projectManagerClaimRelationshipLabel(savedClaim)
+            ])
+          ]
+        };
+      });
+      upsertDashboardApplication("claims", savedClaim, project);
+    }
+
+    function markProjectManagerClaimWithdrawn(project, claim = null) {
+      const id = project?.id || claim?.project?.id;
+      if (!id) return;
+      const previous = projectManagerClaimRequestForProject(project);
+      const savedClaim = {
+        ...(previous || {}),
+        ...(claim || {}),
+        project: claim?.project || previous?.project || project,
+        status: claim?.status || "withdrawn",
+        status_label: claim?.status_label || "已撤回"
+      };
+      state.projectManagerClaimRequestsByProjectId = {
+        ...state.projectManagerClaimRequestsByProjectId,
+        [id]: savedClaim
+      };
+      if (state.dashboard?.claims) {
+        state.dashboard.claims = state.dashboard.claims.map((item) => (
+          item.id === savedClaim.id ? savedClaim : item
+        ));
+      }
+      projectTargets(id, project).forEach((item) => {
+        clearProjectAvailability(item, "project_manager");
+        clearProjectManagerClaimViewerState(item);
       });
     }
 
@@ -2921,7 +3116,14 @@ const App = {
     function selfRelationTypes(project) {
       const types = [];
       const claimTypes = project?.viewer_state?.claim_types || [];
-      if (claimTypes.includes("leader") || claimTypes.includes("paper_first_unit") || leadClaimCanWithdraw(project) || paperClaimCanWithdraw(project)) {
+      if (
+        claimTypes.includes("leader")
+        || claimTypes.includes("project_manager")
+        || claimTypes.includes("paper_first_unit")
+        || leadClaimCanWithdraw(project)
+        || projectManagerClaimCanWithdraw(project)
+        || paperClaimCanWithdraw(project)
+      ) {
         types.push("claim");
       }
       if (isParticipationRequested(project)) {
@@ -2966,12 +3168,14 @@ const App = {
       syncProjectClaimAvailability(project);
       const participationRequest = participationRequestForProject(project);
       const claimRequest = claimRequestForProject(project);
+      const projectManagerClaimRequest = projectManagerClaimRequestForProject(project);
       const paperClaimRequest = paperClaimRequestForProject(project);
       const sponsorRequests = sponsorRequestsForProject(project);
       const labels = (project.viewer_state?.relationship_labels || [])
         .filter((label) => (
           !isParticipationRelationshipLabel(label) &&
           !isLeadClaimRelationshipLabel(label) &&
+          !isProjectManagerClaimRelationshipLabel(label) &&
           !isPaperClaimRelationshipLabel(label) &&
           !isSponsorRelationshipLabel(label)
         ));
@@ -3003,6 +3207,15 @@ const App = {
           claimTypes.delete("paper_first_unit");
         }
       }
+      if (projectManagerClaimRequest?.claim_type === "project_manager") {
+        if (isActiveClaimRequest(projectManagerClaimRequest)) {
+          claimTypes.add("project_manager");
+          teamRoleKeys.add("project_manager");
+        } else {
+          claimTypes.delete("project_manager");
+          teamRoleKeys.delete("project_manager");
+        }
+      }
       sponsorRequests.forEach((request) => {
         if (!request?.sponsor_type) return;
         if (isActiveParticipationRequest(request)) {
@@ -3031,6 +3244,9 @@ const App = {
       }
       if (isActiveClaimRequest(claimRequest) && claimRequest.claim_type === "leader") {
         project.viewer_state.relationship_labels = [...new Set([...project.viewer_state.relationship_labels, leadClaimRelationshipLabel(claimRequest)])];
+      }
+      if (isActiveClaimRequest(projectManagerClaimRequest) && projectManagerClaimRequest.claim_type === "project_manager") {
+        project.viewer_state.relationship_labels = [...new Set([...project.viewer_state.relationship_labels, projectManagerClaimRelationshipLabel(projectManagerClaimRequest)])];
       }
       if (isActiveClaimRequest(paperClaimRequest) && paperClaimRequest.claim_type === "paper_first_unit") {
         project.viewer_state.relationship_labels = [...new Set([...project.viewer_state.relationship_labels, paperClaimRelationshipLabel(paperClaimRequest)])];
@@ -3070,6 +3286,21 @@ const App = {
         team_role_keys: Array.from(teamRoleKeys),
         relationship_labels: (project.viewer_state?.relationship_labels || [])
           .filter((label) => !isLeadClaimRelationshipLabel(label))
+      };
+    }
+
+    function clearProjectManagerClaimViewerState(project) {
+      if (!project) return;
+      const claimTypes = new Set(project.viewer_state?.claim_types || []);
+      const teamRoleKeys = new Set(project.viewer_state?.team_role_keys || []);
+      claimTypes.delete("project_manager");
+      teamRoleKeys.delete("project_manager");
+      project.viewer_state = {
+        ...(project.viewer_state || {}),
+        claim_types: Array.from(claimTypes),
+        team_role_keys: Array.from(teamRoleKeys),
+        relationship_labels: (project.viewer_state?.relationship_labels || [])
+          .filter((label) => !isProjectManagerClaimRelationshipLabel(label))
       };
     }
 
@@ -3144,12 +3375,25 @@ const App = {
       return Boolean((project?.viewer_state?.claim_types || []).includes("paper_first_unit"));
     }
 
+    function isProjectManagerClaimed(project) {
+      if (projectManagerClaimCanWithdraw(project)) return true;
+      return Boolean((project?.viewer_state?.claim_types || []).includes("project_manager"));
+    }
+
     function isSubmittingLeadClaim(project) {
       return Boolean(project?.id && state.submittingLeadClaimProjectIds.includes(project.id));
     }
 
     function isWithdrawingLeadClaim(project) {
       return Boolean(project?.id && state.withdrawingLeadClaimProjectIds.includes(project.id));
+    }
+
+    function isSubmittingProjectManagerClaim(project) {
+      return Boolean(project?.id && state.submittingProjectManagerClaimProjectIds.includes(project.id));
+    }
+
+    function isWithdrawingProjectManagerClaim(project) {
+      return Boolean(project?.id && state.withdrawingProjectManagerClaimProjectIds.includes(project.id));
     }
 
     function isSubmittingPaperClaim(project) {
@@ -3171,8 +3415,8 @@ const App = {
       }
       const authoritativeAvailability = project?.claim_availability?.[claimType];
       if (authoritativeAvailability) return authoritativeAvailability;
-      const request = claimType === "paper_first_unit" ? paperClaimRequestForProject(project) : claimRequestForProject(project);
-      const label = claimType === "leader" ? "项目负责人认领" : "论文第一单位认领";
+      const request = claimRequestForProjectByType(project, claimType);
+      const label = claimRelationLabel(claimType);
       if (isClaimPending(request)) {
         const paperFirstUnit = claimType === "paper_first_unit";
         return {
@@ -3199,7 +3443,7 @@ const App = {
         available: fallbackAvailable,
         action: fallbackAvailable ? "submit" : "unavailable",
         reason_code: fallbackAvailable ? "available" : "stage_not_recruiting",
-        reason: claimType === "leader" ? "当前阶段暂不接受项目负责人认领。" : "当前阶段暂不接受论文第一单位认领。"
+        reason: `当前阶段暂不接受${label}。`
       };
     }
 
@@ -3209,7 +3453,7 @@ const App = {
 
     function claimUnavailableReason(project, claimType) {
       const availability = claimAvailability(project, claimType);
-      const label = claimType === "leader" ? "项目负责人认领" : "论文第一单位认领";
+      const label = claimRelationLabel(claimType);
       const reasonByCode = {
         own_pending: `你的${label}正在管理员审批中，审批通过后可撤回${label}。`,
         own_approved: `你的${label}已通过，可撤回${label}。`,
@@ -3265,6 +3509,7 @@ const App = {
 
     function isClaimTypeLocallyClaimed(project, claimType) {
       if (claimType === "leader") return isLeadClaimed(project);
+      if (claimType === "project_manager") return isProjectManagerClaimed(project);
       if (claimType === "paper_first_unit") return isPaperClaimed(project);
       return false;
     }
@@ -3294,6 +3539,19 @@ const App = {
       return "认领第一单位";
     }
 
+    function projectManagerClaimButtonLabel(project) {
+      if (isWithdrawingProjectManagerClaim(project)) return "撤回中...";
+      if (isSubmittingProjectManagerClaim(project)) return "提交中...";
+      const action = claimAvailabilityAction(project, "project_manager");
+      if (action === "pending") return "项目经理审批中";
+      if (action === "withdraw") return "撤回项目经理申请";
+      if (action === "unavailable") {
+        return claimAvailability(project, "project_manager").reason_code === "slot_occupied" ? "已有项目经理" : "申请项目经理";
+      }
+      if (isProjectManagerClaimed(project)) return "项目经理审批中";
+      return "申请项目经理";
+    }
+
     function canClickLeadClaim(project) {
       if (isSubmittingLeadClaim(project) || isWithdrawingLeadClaim(project)) return false;
       return true;
@@ -3301,6 +3559,11 @@ const App = {
 
     function canClickPaperClaim(project) {
       if (isSubmittingPaperClaim(project) || isWithdrawingPaperClaim(project)) return false;
+      return true;
+    }
+
+    function canClickProjectManagerClaim(project) {
+      if (isSubmittingProjectManagerClaim(project) || isWithdrawingProjectManagerClaim(project)) return false;
       return true;
     }
 
@@ -3318,9 +3581,25 @@ const App = {
       return claimRequestFromAvailability(project, "leader") || (id ? state.claimRequestsByProjectId[id] || null : null);
     }
 
+    function projectManagerClaimRequestForProject(project) {
+      const id = project?.id;
+      return claimRequestFromAvailability(project, "project_manager") || (id ? state.projectManagerClaimRequestsByProjectId[id] || null : null);
+    }
+
+    function claimRequestForProjectByType(project, claimType) {
+      if (claimType === "paper_first_unit") return paperClaimRequestForProject(project);
+      if (claimType === "project_manager") return projectManagerClaimRequestForProject(project);
+      return claimRequestForProject(project);
+    }
+
     function leadClaimCanWithdraw(project) {
       const request = claimRequestForProject(project);
       return request?.claim_type === "leader" && isClaimApproved(request);
+    }
+
+    function projectManagerClaimCanWithdraw(project) {
+      const request = projectManagerClaimRequestForProject(project);
+      return request?.claim_type === "project_manager" && isClaimApproved(request);
     }
 
     function paperClaimRequestForProject(project) {
@@ -3350,6 +3629,8 @@ const App = {
       if (!project?.id || !availability?.own_interaction_id || !availability?.own_status) return null;
       const previous = claimType === "paper_first_unit"
         ? state.paperClaimRequestsByProjectId[project.id]
+        : claimType === "project_manager"
+          ? state.projectManagerClaimRequestsByProjectId[project.id]
         : state.claimRequestsByProjectId[project.id];
       return {
         ...(previous || {}),
@@ -3368,12 +3649,17 @@ const App = {
 
     function syncProjectClaimAvailability(project) {
       if (!project?.id) return;
-      ["leader", "paper_first_unit"].forEach((claimType) => {
+      ["leader", "project_manager", "paper_first_unit"].forEach((claimType) => {
         const request = claimRequestFromAvailability(project, claimType);
         if (!request) return;
         if (claimType === "paper_first_unit") {
           state.paperClaimRequestsByProjectId = {
             ...state.paperClaimRequestsByProjectId,
+            [project.id]: request
+          };
+        } else if (claimType === "project_manager") {
+          state.projectManagerClaimRequestsByProjectId = {
+            ...state.projectManagerClaimRequestsByProjectId,
             [project.id]: request
           };
         } else {
@@ -3407,11 +3693,15 @@ const App = {
     }
 
     function claimTypeLabel(claimType) {
-      return claimType === "paper_first_unit" ? "认领课题（论文第一单位）" : "认领项目负责人";
+      if (claimType === "paper_first_unit") return "认领课题（论文第一单位）";
+      if (claimType === "project_manager") return "申请项目经理";
+      return "认领项目负责人";
     }
 
     function claimRelationLabel(claimType) {
-      return claimType === "paper_first_unit" ? "论文第一单位认领" : "项目负责人认领";
+      if (claimType === "paper_first_unit") return "论文第一单位认领";
+      if (claimType === "project_manager") return "项目经理申请";
+      return "项目负责人认领";
     }
 
     function claimStatusLabel(status) {
@@ -3450,6 +3740,15 @@ const App = {
     function isLeadClaimRelationshipLabel(label) {
       const value = String(label || "");
       return value.includes("认领项目负责人") || value.includes("项目负责人");
+    }
+
+    function projectManagerClaimRelationshipLabel(request) {
+      return `${request?.claim_type_label || "申请项目经理"}（${request?.status_label || "待处理"}）`;
+    }
+
+    function isProjectManagerClaimRelationshipLabel(label) {
+      const value = String(label || "");
+      return value.includes("申请项目经理") || value.includes("项目经理申请") || value.includes("项目经理");
     }
 
     function paperClaimRelationshipLabel(request) {
@@ -3564,6 +3863,7 @@ const App = {
       if (type === "follow") return isProjectFollowing(project);
       if (type === "participation") return participationRequestCanWithdraw(project);
       if (type === "lead") return isLeadClaimed(project);
+      if (type === "project_manager") return isProjectManagerClaimed(project);
       if (type === "paper") return isPaperClaimed(project);
       if (type === "sponsor") return sponsorType ? isSponsorTypeActive(project, sponsorType) : sponsorRequestCanWithdraw(project);
       return false;
@@ -3818,6 +4118,10 @@ const App = {
     }
 
     function newProject() {
+      if (!can("manage_projects")) {
+        showToast("项目经理只能维护已分配课题");
+        return;
+      }
       closeMutuallyExclusiveModals("projectForm");
       state.admin.projectForm = emptyProjectForm();
       state.admin.projectFormOpen = true;
@@ -3831,7 +4135,7 @@ const App = {
     }
 
     async function editProject(project) {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(project)) return;
       try {
         closeMutuallyExclusiveModals("projectForm");
         const detail = await api.adminProject(project.id);
@@ -3845,7 +4149,15 @@ const App = {
     }
 
     async function saveProject({ publish = false } = {}) {
-      if (!can("manage_projects")) return;
+      if (!canManageAnyProject()) return;
+      if (state.admin.projectForm.id && !canManageProject(state.admin.projectForm.id)) {
+        showToast("只能维护已分配课题");
+        return;
+      }
+      if (!state.admin.projectForm.id && !can("manage_projects")) {
+        showToast("项目经理只能维护已分配课题");
+        return;
+      }
       try {
         const formPayload = projectFormPayload(state.admin.projectForm);
         if (!formPayload.title || !formPayload.theme) {
@@ -3912,7 +4224,7 @@ const App = {
     }
 
     async function uploadProjectDocument() {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(state.admin.projectForm.id)) return;
       await uploadProjectDocumentForForm(state.admin.projectForm, api.adminUploadProjectDocuments, {
         successMessage: "课题 PDF 已上传",
         afterUpload: async () => {
@@ -3925,7 +4237,7 @@ const App = {
     }
 
     async function uploadProjectProgressDocument() {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(state.admin.projectForm.id)) return;
       await uploadProjectDocumentForForm(state.admin.projectForm, api.adminUploadProjectDocuments, {
         uploadKey: "progressDocumentUpload",
         documentKind: "progress",
@@ -3991,7 +4303,7 @@ const App = {
     }
 
     async function deleteProjectDocument(document) {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(state.admin.projectForm.id)) return;
       await deleteProjectDocumentForForm(document, state.admin.projectForm, api.adminDeleteProjectDocument, {
         successMessage: "课题文档已删除"
       });
@@ -4084,7 +4396,7 @@ const App = {
     }
 
     async function bulkDeleteSelectedProjects() {
-      if (!can("manage_projects") || !state.admin.selectedProjectIds.length || state.admin.bulkProjectActionSubmitting) return;
+      if (!canManageAnyProject() || !state.admin.selectedProjectIds.length || state.admin.bulkProjectActionSubmitting) return;
       const count = state.admin.selectedProjectIds.length;
       const confirmed = await openConfirmDialog({
         title: "确认批量物理删除课题",
@@ -4097,7 +4409,7 @@ const App = {
     }
 
     async function bulkUpdateSelectedProjects(options) {
-      if (!can("manage_projects") || !state.admin.selectedProjectIds.length || state.admin.bulkProjectActionSubmitting) return;
+      if (!canManageAnyProject() || !state.admin.selectedProjectIds.length || state.admin.bulkProjectActionSubmitting) return;
       const ids = [...state.admin.selectedProjectIds];
       state.admin.bulkArchivingProjects = options.action === "archive";
       state.admin.bulkProjectActionSubmitting = true;
@@ -4127,7 +4439,7 @@ const App = {
     }
 
     async function archiveProject(project) {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(project)) return;
       if (!project?.id || project.stage === "archived") return;
       try {
         await api.adminUpdateProject(project.id, { stage: "archived", is_public: false });
@@ -4140,7 +4452,7 @@ const App = {
     }
 
     async function deleteAdminProject(project) {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(project)) return;
       const confirmed = await openConfirmDialog({
         title: "确认物理删除课题",
         message: `确认物理删除「${project.title}」吗？该操作会删除课题、互动关系、任务结果和课题 PDF 记录，不能撤回。`,
@@ -4267,7 +4579,7 @@ const App = {
     }
 
     async function loadAdminInteractions({ reset = false } = {}) {
-      if (!can("review_interactions")) return;
+      if (!canReviewAnyInteraction()) return;
       if (reset) state.admin.interactionFilters.page = 1;
       state.admin.loadingInteractions = true;
       try {
@@ -4282,7 +4594,7 @@ const App = {
     }
 
     async function loadAdminTaskProjects({ reset = false } = {}) {
-      if (!can("manage_projects")) return;
+      if (!canManageAnyProject()) return;
       state.admin.loadingTaskProjects = true;
       try {
         const filters = state.admin.taskProjectFilters;
@@ -4578,7 +4890,7 @@ const App = {
     }
 
     function openReviewModal(item, status, event = null) {
-      if (!can("review_interactions")) return;
+      if (!canReviewAnyInteraction()) return;
       if (!canReviewInteraction(item)) {
         showToast("只有待处理申请可以审核");
         return;
@@ -4631,7 +4943,7 @@ const App = {
     }
 
     async function reviewInteraction(item, status) {
-      if (!can("review_interactions")) return;
+      if (!canReviewAnyInteraction()) return;
       if (!canReviewInteraction(item)) {
         showToast("只有待处理申请可以审核");
         return;
@@ -4721,7 +5033,7 @@ const App = {
     }
 
     async function loadAdminContributions({ reset = false } = {}) {
-      if (!can("review_contributions")) return;
+      if (!canReviewAnyContribution()) return;
       if (reset) state.admin.contributionFilters.page = 1;
       state.admin.loadingContributions = true;
       try {
@@ -4736,7 +5048,7 @@ const App = {
     }
 
     async function updateTaskProjectStage(project, stage) {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(project)) return;
       const payload = { stage };
       if (stage === "archived") {
         payload.is_public = false;
@@ -4764,7 +5076,7 @@ const App = {
     }
 
     async function updateAdminProjectStage(project, stage, event = null) {
-      if (!can("manage_projects")) return;
+      if (!canManageProject(project)) return;
       const previousStage = project.stage;
       if (!stage || stage === previousStage) return;
       const payload = { stage };
@@ -4807,6 +5119,9 @@ const App = {
       }
       if (next !== "leadClaim" && state.leadClaimModal.open) {
         closeLeadClaimModal(true);
+      }
+      if (next !== "projectManagerClaim" && state.projectManagerClaimModal.open) {
+        closeProjectManagerClaimModal(true);
       }
       if (next !== "paperClaim" && state.paperClaimModal.open) {
         closePaperClaimModal(true);
@@ -4967,7 +5282,7 @@ const App = {
     }
 
     async function setAdminTab(tab) {
-      if (!ADMIN_TABS.has(tab)) {
+      if (!ADMIN_TABS.has(tab) || !adminTabSet.value.has(tab)) {
         state.admin.activeTab = "overview";
         return;
       }
@@ -5407,6 +5722,28 @@ const App = {
       return Boolean(capabilities.value?.[capability]);
     }
 
+    function canManageAnyProject() {
+      return can("manage_projects") || can("manage_assigned_projects");
+    }
+
+    function managedProjectIds() {
+      return (roleInfo.value?.managed_project_ids || []).map((id) => Number(id)).filter((id) => Number.isFinite(id));
+    }
+
+    function canManageProject(projectOrId) {
+      if (can("manage_projects")) return true;
+      const id = typeof projectOrId === "object" ? Number(projectOrId?.id || projectOrId?.project_id) : Number(projectOrId);
+      return Number.isFinite(id) && managedProjectIds().includes(id);
+    }
+
+    function canReviewAnyInteraction() {
+      return can("review_interactions") || can("review_assigned_project_interactions");
+    }
+
+    function canReviewAnyContribution() {
+      return can("review_contributions") || can("review_assigned_project_contributions");
+    }
+
     function isPlatformAdminUser() {
       return roleInfo.value?.role === "admin";
     }
@@ -5451,6 +5788,9 @@ const App = {
       }
       if (state.leadClaimModal.open) {
         closeLeadClaimModal(true);
+      }
+      if (state.projectManagerClaimModal.open) {
+        closeProjectManagerClaimModal(true);
       }
       if (state.paperClaimModal.open) {
         closePaperClaimModal(true);
@@ -5513,6 +5853,10 @@ const App = {
       }
       if (event.key === "Escape" && state.leadClaimModal.open) {
         closeLeadClaimModal();
+        return;
+      }
+      if (event.key === "Escape" && state.projectManagerClaimModal.open) {
+        closeProjectManagerClaimModal();
         return;
       }
       if (event.key === "Escape" && state.paperClaimModal.open) {
@@ -5744,6 +6088,7 @@ const App = {
       myApplicationRows,
       adminInteractionRows,
       workspaceOverviewCards,
+      adminTabItems,
       adminOverviewCards,
       projectProgressDocuments,
       projectProgressTimelineItems,
@@ -5755,6 +6100,7 @@ const App = {
       confirmDialogRef,
       participationModalRef,
       leadClaimModalRef,
+      projectManagerClaimModalRef,
       paperClaimModalRef,
       sponsorModalRef,
       reviewModalRef,
@@ -5837,6 +6183,11 @@ const App = {
       submitLeadClaimModal,
       leadClaimButtonLabel,
       canClickLeadClaim,
+      submitProjectManagerClaim,
+      closeProjectManagerClaimModal,
+      submitProjectManagerClaimModal,
+      projectManagerClaimButtonLabel,
+      canClickProjectManagerClaim,
       claimButtonAriaDisabled,
       showClaimReasonTooltip,
       hideClaimReasonTooltip,
@@ -6376,6 +6727,10 @@ const App = {
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">workspace_premium</span>
                       <span>{{ paperClaimButtonLabel(project) }}</span>
                     </button>
+                    <button class="ghost-button interaction-button claim-action-button" :class="{ 'interaction-active': interactionButtonActive('project_manager', project), 'is-disabled': !canClickProjectManagerClaim(project) }" type="button" :aria-disabled="claimButtonAriaDisabled(project, 'project_manager')" @mouseenter="showClaimReasonTooltip($event, project, 'project_manager')" @focus="showClaimReasonTooltip($event, project, 'project_manager')" @mouseleave="hideClaimReasonTooltip" @blur="hideClaimReasonTooltip" @click.stop="submitProjectManagerClaim(project, $event)">
+                      <span class="material-symbols-rounded interaction-icon" aria-hidden="true">manage_accounts</span>
+                      <span>{{ projectManagerClaimButtonLabel(project) }}</span>
+                    </button>
                     <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'compute'), 'is-disabled': !canClickSponsor(project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'compute')" :title="sponsorButtonDisabledReason(project, 'compute')" @mouseenter="showSponsorContactCard($event, project, 'compute')" @focus="showSponsorContactCard($event, project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="submitSponsorAction(project, 'compute', $event)">
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                       <span>{{ sponsorButtonLabel(project, 'compute') }}</span>
@@ -6498,6 +6853,10 @@ const App = {
                 <button class="ghost-button interaction-button claim-action-button" :class="{ 'interaction-active': interactionButtonActive('paper', state.projectProgress.project), 'is-disabled': !canClickPaperClaim(state.projectProgress.project) }" type="button" :aria-disabled="claimButtonAriaDisabled(state.projectProgress.project, 'paper_first_unit')" @mouseenter="showClaimReasonTooltip($event, state.projectProgress.project, 'paper_first_unit')" @focus="showClaimReasonTooltip($event, state.projectProgress.project, 'paper_first_unit')" @mouseleave="hideClaimReasonTooltip" @blur="hideClaimReasonTooltip" @click="submitPaperClaim(state.projectProgress.project, $event)">
                   <span class="material-symbols-rounded interaction-icon" aria-hidden="true">workspace_premium</span>
                   <span>{{ paperClaimButtonLabel(state.projectProgress.project) }}</span>
+                </button>
+                <button class="ghost-button interaction-button claim-action-button" :class="{ 'interaction-active': interactionButtonActive('project_manager', state.projectProgress.project), 'is-disabled': !canClickProjectManagerClaim(state.projectProgress.project) }" type="button" :aria-disabled="claimButtonAriaDisabled(state.projectProgress.project, 'project_manager')" @mouseenter="showClaimReasonTooltip($event, state.projectProgress.project, 'project_manager')" @focus="showClaimReasonTooltip($event, state.projectProgress.project, 'project_manager')" @mouseleave="hideClaimReasonTooltip" @blur="hideClaimReasonTooltip" @click="submitProjectManagerClaim(state.projectProgress.project, $event)">
+                  <span class="material-symbols-rounded interaction-icon" aria-hidden="true">manage_accounts</span>
+                  <span>{{ projectManagerClaimButtonLabel(state.projectProgress.project) }}</span>
                 </button>
                 <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', state.projectProgress.project, 'compute'), 'is-disabled': !canClickSponsor(state.projectProgress.project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(state.projectProgress.project, 'compute')" :title="sponsorButtonDisabledReason(state.projectProgress.project, 'compute')" @mouseenter="showSponsorContactCard($event, state.projectProgress.project, 'compute')" @focus="showSponsorContactCard($event, state.projectProgress.project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click="submitSponsorAction(state.projectProgress.project, 'compute', $event)">
                   <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
@@ -7076,6 +7435,10 @@ const App = {
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">workspace_premium</span>
                       <span>{{ paperClaimButtonLabel(project) }}</span>
                     </button>
+                    <button class="ghost-button interaction-button claim-action-button" :class="{ 'interaction-active': interactionButtonActive('project_manager', project), 'is-disabled': !canClickProjectManagerClaim(project) }" type="button" :aria-disabled="claimButtonAriaDisabled(project, 'project_manager')" @mouseenter="showClaimReasonTooltip($event, project, 'project_manager')" @focus="showClaimReasonTooltip($event, project, 'project_manager')" @mouseleave="hideClaimReasonTooltip" @blur="hideClaimReasonTooltip" @click.stop="submitProjectManagerClaim(project, $event)">
+                      <span class="material-symbols-rounded interaction-icon" aria-hidden="true">manage_accounts</span>
+                      <span>{{ projectManagerClaimButtonLabel(project) }}</span>
+                    </button>
                     <button class="ghost-button interaction-button sponsor-action-button" :class="{ 'interaction-active': interactionButtonActive('sponsor', project, 'compute'), 'is-disabled': !canClickSponsor(project, 'compute') }" type="button" :aria-disabled="sponsorButtonAriaDisabled(project, 'compute')" :title="sponsorButtonDisabledReason(project, 'compute')" @mouseenter="showSponsorContactCard($event, project, 'compute')" @focus="showSponsorContactCard($event, project, 'compute')" @mouseleave="scheduleHideContactHoverCard" @blur="scheduleHideContactHoverCard" @click.stop="submitSponsorAction(project, 'compute', $event)">
                       <span class="material-symbols-rounded interaction-icon" aria-hidden="true">volunteer_activism</span>
                       <span>{{ sponsorButtonLabel(project, 'compute') }}</span>
@@ -7125,15 +7488,7 @@ const App = {
               </div>
 
               <div class="admin-tabs" role="tablist" aria-label="管理功能">
-                <button type="button" :class="{ active: state.admin.activeTab === 'overview' }" @click="setAdminTab('overview')">总览</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'interactions' }" @click="setAdminTab('interactions')">申请审批</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'contributions' }" @click="setAdminTab('contributions')">任务管理</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'projects' }" @click="setAdminTab('projects')">课题管理</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'themes' }" @click="setAdminTab('themes')">主题管理</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'users' }" @click="setAdminTab('users')">用户管理</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'system' }" @click="setAdminTab('system')">系统入口</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'backup' }" @click="setAdminTab('backup')">备份恢复</button>
-                <button type="button" :class="{ active: state.admin.activeTab === 'audit' }" @click="setAdminTab('audit')">审计日志</button>
+                <button v-for="tab in adminTabItems" :key="tab.tab" type="button" :class="{ active: state.admin.activeTab === tab.tab }" @click="setAdminTab(tab.tab)">{{ tab.label }}</button>
               </div>
 
               <section v-if="state.admin.activeTab === 'overview'" class="workspace-panel">
@@ -7367,7 +7722,7 @@ const App = {
                       <h2>课题管理</h2>
                       <p>共 {{ state.admin.projectPagination.total_count || 0 }} 个课题，当前显示 {{ state.admin.projects.length }} 个。</p>
                     </div>
-                    <button class="primary-button" type="button" @click="newProject">新增课题</button>
+                    <button v-if="can('manage_projects')" class="primary-button" type="button" @click="newProject">新增课题</button>
                   </div>
                   <div class="admin-project-toolbar">
                     <div class="bulk-selection-status">
@@ -7480,7 +7835,7 @@ const App = {
                   </div>
                 </article>
 
-                <article class="content-panel markdown-import-panel">
+                <article v-if="can('manage_projects')" class="content-panel markdown-import-panel">
                   <div class="panel-title-row">
                     <div>
                       <h2>JSON 导入</h2>
@@ -7522,7 +7877,7 @@ const App = {
                   <p v-else>尚未选择 JSON 文件。单个文件导入只写入结构化字段；目录导入会自动把同名 PDF 作为课题说明文件一起上传。</p>
                 </article>
 
-                <article class="content-panel schema-helper-panel">
+                <article v-if="can('manage_projects')" class="content-panel schema-helper-panel">
                   <div class="panel-title-row">
                     <div>
                       <h2>字段契约与 JSON 模板</h2>
@@ -7551,7 +7906,7 @@ const App = {
                         <p>默认保存为草稿且不公开。确认内容完整后，再发布到用户课题库。</p>
                       </div>
                       <div class="modal-actions">
-                        <button class="ghost-button" type="button" @click="newProject">重置表单</button>
+                        <button v-if="can('manage_projects')" class="ghost-button" type="button" @click="newProject">重置表单</button>
                         <button class="ghost-button" type="button" @click="closeProjectForm">关闭</button>
                       </div>
                     </header>
@@ -8075,6 +8430,33 @@ const App = {
                 <button class="ghost-button" type="button" @click="closeLeadClaimModal">取消</button>
                 <button class="primary-button" type="submit" :disabled="state.leadClaimModal.submitting">
                   {{ state.leadClaimModal.submitting ? '正在提交' : '提交审核' }}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <div v-if="state.projectManagerClaimModal.open" class="form-modal-backdrop" @click.self="closeProjectManagerClaimModal">
+          <section ref="projectManagerClaimModalRef" class="form-modal compact-form-modal" role="dialog" aria-modal="true" aria-label="申请项目经理" tabindex="-1" @keydown="trapModalFocus($event, projectManagerClaimModalRef)">
+            <header class="modal-header">
+              <div>
+                <span class="eyebrow">申请项目经理</span>
+                <h2>{{ state.projectManagerClaimModal.project?.title || '项目经理申请' }}</h2>
+              </div>
+              <button class="ghost-button" type="button" @click="closeProjectManagerClaimModal">关闭</button>
+            </header>
+            <form class="stacked-form" @submit.prevent="submitProjectManagerClaimModal">
+              <p v-if="state.forms.projectManagerClaim.previous_review_comment" class="form-note warning-note">上次审核意见：{{ state.forms.projectManagerClaim.previous_review_comment }}</p>
+              <label>
+                <span>项目管理说明</span>
+                <textarea v-model="state.forms.projectManagerClaim.message" rows="4" maxlength="600" placeholder="可说明项目推进计划、沟通协调方式、审批处理和资料维护安排"></textarea>
+              </label>
+              <p v-if="state.forms.projectManagerClaim.error" class="form-error">{{ state.forms.projectManagerClaim.error }}</p>
+              <p class="form-note">项目经理通过管理员审核后，可在管理端维护该课题、处理该课题的协作申请和项目资料。</p>
+              <div class="modal-actions">
+                <button class="ghost-button" type="button" @click="closeProjectManagerClaimModal">取消</button>
+                <button class="primary-button" type="submit" :disabled="state.projectManagerClaimModal.submitting">
+                  {{ state.projectManagerClaimModal.submitting ? '正在提交' : '提交审核' }}
                 </button>
               </div>
             </form>
@@ -8902,8 +9284,10 @@ function visibleProjectRoleGroups(project) {
 const DEFAULT_PROJECT_RECRUITMENT_ROLES = [
   { key: "doctor", label: "医生", required: 1 },
   { key: "student", label: "学生", required: 1 },
+  { key: "engineer", label: "工程师", required: 1 },
   { key: "ai_phd_or_above", label: "AI博士及以上", required: 1 },
-  { key: "leader", label: "项目负责人", required: 1 }
+  { key: "leader", label: "项目负责人", required: 1 },
+  { key: "project_manager", label: "项目经理", required: 1 }
 ];
 
 function projectRecruitmentText(project) {
@@ -8941,6 +9325,7 @@ function selfTeamRoleKeys(project) {
   });
   (project?.viewer_state?.claim_types || []).forEach((claimType) => {
     if (claimType === "leader") keys.add("leader");
+    if (claimType === "project_manager") keys.add("project_manager");
   });
   return keys;
 }
@@ -8968,10 +9353,14 @@ function teamRoleKeyForParticipationRole(role) {
     "医生": "doctor",
     "学生": "student",
     "其他": "student",
+    "工程师": "engineer",
+    "AI工程师": "engineer",
+    "医学统计": "engineer",
     "大学老师": "mentor",
     "博士毕业及以上": "mentor",
     "Leader": "leader",
-    "项目负责人": "leader"
+    "项目负责人": "leader",
+    "项目经理": "project_manager"
   }[role] || "";
 }
 
@@ -8995,8 +9384,10 @@ function roleAliases(role) {
   const aliases = {
     doctor: ["doctor", "医生", "医生（医学指导）"],
     student: ["student", "学生", "学生（实验）"],
+    engineer: ["engineer", "工程师", "AI工程师", "工程师（工程实现）", "医学统计"],
     ai_phd_or_above: ["ai_phd_or_above", "mentor", "大学老师", "博士毕业及以上", "博士毕业及以上（指导）"],
-    leader: ["leader", "Leader", "项目负责人", "Leader（项目负责人）"]
+    leader: ["leader", "Leader", "项目负责人", "Leader（项目负责人）"],
+    project_manager: ["project_manager", "项目经理"]
   }[role.key] || [role.key];
   return aliases;
 }

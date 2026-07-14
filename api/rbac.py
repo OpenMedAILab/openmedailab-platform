@@ -36,11 +36,14 @@ BASE_CAPABILITIES = {
     "funding_support": False,
     "manage_themes": False,
     "manage_projects": False,
+    "manage_assigned_projects": False,
     "manage_users": False,
     "view_admin_console": False,
     "review_interactions": False,
+    "review_assigned_project_interactions": False,
     "manage_tasks": False,
     "review_contributions": False,
+    "review_assigned_project_contributions": False,
     "manage_credits": False,
     "view_audit_logs": False,
 }
@@ -91,6 +94,20 @@ ADMIN_PATCH = {
 }
 
 
+def project_manager_project_ids_for_user(user):
+    if not user or not user.is_authenticated or is_platform_admin_user(user):
+        return []
+    from interactions.models import ClaimType, InteractionStatus, ProjectClaimIntent
+
+    return list(
+        ProjectClaimIntent.objects.filter(
+            user=user,
+            claim_type=ClaimType.PROJECT_MANAGER,
+            status=InteractionStatus.APPROVED,
+        ).values_list("project_id", flat=True)
+    )
+
+
 def role_key(user):
     if not user or not user.is_authenticated:
         return "guest"
@@ -108,10 +125,21 @@ def capabilities_for_user(user):
     capabilities.update(ROLE_CAPABILITY_PATCHES.get(role, {}))
     if role == "admin":
         capabilities.update(ADMIN_PATCH)
+    managed_project_ids = project_manager_project_ids_for_user(user)
+    if managed_project_ids:
+        capabilities.update(
+            {
+                "view_admin_console": True,
+                "manage_assigned_projects": True,
+                "review_assigned_project_interactions": True,
+                "review_assigned_project_contributions": True,
+            }
+        )
     return {
         "role": role,
         "role_label": ROLE_LABELS.get(role, "注册用户"),
         "capabilities": capabilities,
+        "managed_project_ids": managed_project_ids,
     }
 
 

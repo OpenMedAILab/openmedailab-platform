@@ -102,7 +102,7 @@ class Project(models.Model):
     def team_status(self):
         from accounts.models import PLATFORM_ADMIN_UID, PUBLIC_ROLE_CHOICES, RoleType, STUDENT_TEAM_ROLE_TYPES, normalize_public_role
 
-        role_counts = {role: 0 for role in ["医生", "学生", "Leader", "大学老师", "AI工程师", "工程师", "医学统计"]}
+        role_counts = {role: 0 for role in ["医生", "学生", "Leader", "大学老师", "AI工程师", "工程师", "医学统计", "项目经理"]}
         active_interests = self.interests.filter(status="approved").exclude(user__profile__uid=PLATFORM_ADMIN_UID)
         active_claims = self.claim_intents.filter(status="approved").exclude(user__profile__uid=PLATFORM_ADMIN_UID)
         active_sponsors = self.sponsor_intents.filter(status="approved").exclude(user__profile__uid=PLATFORM_ADMIN_UID)
@@ -131,10 +131,17 @@ class Project(models.Model):
         ]
         sponsor_count = active_sponsors.count()
         leader_count = active_claims.filter(claim_type="leader").count() + role_counts.get("Leader", 0)
+        project_manager_count = active_claims.filter(claim_type="project_manager").count() + role_counts.get("项目经理", 0)
         student_profile_count = (
             sum(profile_group_counts.get(role_type, 0) for role_type in STUDENT_TEAM_ROLE_TYPES)
         )
         student_count = max(student_profile_count, role_counts.get("学生", 0))
+        engineer_count = max(
+            profile_group_counts.get(RoleType.ENGINEER, 0),
+            role_counts.get("工程师", 0),
+            role_counts.get("AI工程师", 0),
+            role_counts.get("医学统计", 0),
+        )
         doctor_count = max(profile_group_counts.get(RoleType.DOCTOR, 0), role_counts.get("医生", 0))
         mentor_count = max(profile_group_counts.get(RoleType.PHD_OR_ABOVE, 0), role_counts.get("大学老师", 0))
         def required_role(key, label, count, required=1):
@@ -158,12 +165,22 @@ class Project(models.Model):
             "required_roles": [
                 required_role("doctor", "医生（医学指导）", doctor_count),
                 required_role("student", "学生（实验）", student_count),
+                required_role("engineer", "工程师（工程实现）", engineer_count),
                 required_role("mentor", "博士毕业及以上（指导）", mentor_count),
                 required_role("leader", "Leader（项目负责人）", leader_count),
+                required_role("project_manager", "项目经理", project_manager_count),
             ],
             "leader_count": leader_count,
+            "project_manager_count": project_manager_count,
             "sponsor_count": sponsor_count,
-            "basic_ready": doctor_count >= 1 and student_count >= 1 and mentor_count >= 1 and leader_count >= 1,
+            "basic_ready": (
+                doctor_count >= 1
+                and student_count >= 1
+                and engineer_count >= 1
+                and mentor_count >= 1
+                and leader_count >= 1
+                and project_manager_count >= 1
+            ),
         }
 
 

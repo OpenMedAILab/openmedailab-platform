@@ -78,7 +78,7 @@ from projects.models import (
     ThemeFile,
 )
 
-from .rbac import capabilities_for_user, has_capability
+from .rbac import capabilities_for_user, has_capability, project_manager_project_ids_for_user
 from .middleware import current_request_id
 from .responses import form_errors
 from .serializers import (
@@ -119,12 +119,12 @@ api = NinjaAPI(
 )
 
 REVIEWABLE_INTERACTION_STATUSES = {InteractionStatus.APPROVED, InteractionStatus.REJECTED}
-REVIEW_REQUIRED_CLAIM_TYPES = {ClaimType.LEADER, ClaimType.PAPER_FIRST_UNIT}
+REVIEW_REQUIRED_CLAIM_TYPES = {ClaimType.LEADER, ClaimType.PROJECT_MANAGER, ClaimType.PAPER_FIRST_UNIT}
 REVIEWABLE_CONTRIBUTION_STATUSES = {ContributionStatus.APPROVED, ContributionStatus.REJECTED}
 ACTIVE_VIEWER_INTERACTION_STATUSES = {InteractionStatus.APPROVED, InteractionStatus.PENDING}
 ACTIVE_CLAIM_SLOT_STATUSES = {InteractionStatus.APPROVED}
 REVIEW_CLAIM_SLOT_STATUSES = {InteractionStatus.APPROVED, InteractionStatus.PENDING}
-CLAIM_AVAILABILITY_TYPES = (ClaimType.LEADER, ClaimType.PAPER_FIRST_UNIT)
+CLAIM_AVAILABILITY_TYPES = (ClaimType.LEADER, ClaimType.PROJECT_MANAGER, ClaimType.PAPER_FIRST_UNIT)
 PROJECT_PARTICIPATION_CREDIT_COST = 50
 PROJECT_COMPLETION_CREDIT_RETURN = 100
 PROFILE_COMPLETION_BONUS = 5
@@ -875,6 +875,8 @@ def project_progress(request, project_id: int):
 def project_status_card(request, project_id: int):
     if request.user.is_authenticated and has_capability(request.user, "manage_projects"):
         project_queryset = Project.objects.all()
+    elif request.user.is_authenticated and can_manage_project_id(request.user, project_id):
+        project_queryset = Project.objects.filter(pk=project_id)
     else:
         project_queryset = Project.objects.filter(is_public=True, stage__in=PUBLIC_PROJECT_STAGES)
     project = get_object_or_404(
@@ -1290,9 +1292,32 @@ def admin_user_reset_password(request, uid: str):
 
 @api.get("/admin/overview/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope}, tags=["Admin"])
 def admin_overview(request):
-    auth_error = require_capability(request, "view_admin_console")
+    auth_error = require_project_manager_console(request)
     if auth_error:
         return auth_error
+    managed_ids = project_manager_project_ids_for_user(request.user)
+    if not has_capability(request.user, "manage_projects") and managed_ids:
+        return ok(
+            {
+                "counts": {
+                    "users": 0,
+                    "projects": Project.objects.filter(id__in=managed_ids).count(),
+                    "themes": Theme.objects.filter(projects__id__in=managed_ids).distinct().count(),
+                    "pending_interactions": (
+                        SponsorIntent.objects.filter(project_id__in=managed_ids, status=InteractionStatus.PENDING).count()
+                        + ProjectClaimIntent.objects.filter(
+                            project_id__in=managed_ids,
+                            status=InteractionStatus.PENDING,
+                            claim_type__in=REVIEW_REQUIRED_CLAIM_TYPES,
+                        ).count()
+                    ),
+                    "active_tasks": ProjectTask.objects.filter(project_id__in=managed_ids).exclude(status__in=[ProjectTask.TaskStatus.DONE, ProjectTask.TaskStatus.CANCELLED]).count(),
+                    "submitted_contributions": Contribution.objects.filter(project_id__in=managed_ids, status=ContributionStatus.SUBMITTED).count(),
+                    "credit_entries": 0,
+                    "audit_logs": 0,
+                }
+            }
+        )
     return ok(
         {
             "counts": {
@@ -1349,12 +1374,14 @@ def admin_interaction_list(
     page: int = 1,
     page_size: int = 50,
 ):
-    auth_error = require_capability(request, "review_interactions")
+    auth_error = require_project_manager_console(request)
     if auth_error:
         return auth_error
+    if not (has_capability(request.user, "review_interactions") or has_capability(request.user, "review_assigned_project_interactions")):
+        return fail("Permission denied.", status=403, code="permission_denied")
     rows = []
     for kind in interaction_kinds(type):
-        query = interaction_queryset(kind)
+        query = scoped_interaction_queryset_for_user(request.user, interaction_queryset(kind))
         if status:
             query = query.filter(status=status)
         if project:
@@ -1405,9 +1432,11 @@ def ordered_review_interactions(query, limit=500):
     tags=["Admin"],
 )
 def admin_interaction_update_status(request, type: str, interaction_id: int, payload: InteractionStatusRequest):
-    auth_error = require_capability(request, "review_interactions")
+    auth_error = require_project_manager_console(request)
     if auth_error:
         return auth_error
+    if not (has_capability(request.user, "review_interactions") or has_capability(request.user, "review_assigned_project_interactions")):
+        return fail("Permission denied.", status=403, code="permission_denied")
     if type not in {"claim", "sponsor"}:
         return audit_failed_response(
             request.user,
@@ -1440,6 +1469,17 @@ def admin_interaction_update_status(request, type: str, interaction_id: int, pay
                         fail("该认领类型不需要管理员审核。", status=422, code="invalid_interaction_type"),
                     )
                 project = Project.objects.select_for_update().get(pk=item.project_id)
+                if not (
+                    has_capability(request.user, "review_interactions")
+                    or project.id in project_manager_project_ids_set(request.user)
+                ):
+                    return audit_failed_response(
+                        request.user,
+                        "interaction.review",
+                        item.__class__.__name__,
+                        item.pk,
+                        fail("Permission denied.", status=403, code="permission_denied"),
+                    )
                 before = interaction_payload(type, item)
                 if item.status != InteractionStatus.PENDING:
                     return audit_failed_response(
@@ -1907,13 +1947,14 @@ def admin_task_status(request, task_id: int, payload: TaskStatusRequest):
 
 @api.get("/admin/contributions/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope}, tags=["Admin"])
 def admin_contribution_list(request, status: str = "", project: str = "", task: str = "", user: str = "", page: int = 1, page_size: int = 50):
-    auth_error = require_capability(request, "review_contributions")
+    auth_error = require_contribution_review_access(request)
     if auth_error:
         return auth_error
-    contributions = (
+    contributions = scoped_contribution_queryset_for_user(
+        request.user,
         Contribution.objects.select_related("user", "project", "project__theme", "task", "task__project", "reviewer")
         .prefetch_related("project__tags", "task__project__tags")
-        .order_by("-created_at")
+        .order_by("-created_at"),
     )
     if status:
         contributions = contributions.filter(status=status)
@@ -1931,11 +1972,14 @@ def admin_contribution_list(request, status: str = "", project: str = "", task: 
 
 @api.get("/admin/contributions/{contribution_id}/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 404: ErrorEnvelope}, tags=["Admin"])
 def admin_contribution_get(request, contribution_id: int):
-    auth_error = require_capability(request, "review_contributions")
+    auth_error = require_contribution_review_access(request)
     if auth_error:
         return auth_error
     contribution = get_object_or_404(
-        Contribution.objects.select_related("user", "project", "project__theme", "task", "task__project", "reviewer").prefetch_related("project__tags", "task__project__tags"),
+        scoped_contribution_queryset_for_user(
+            request.user,
+            Contribution.objects.select_related("user", "project", "project__theme", "task", "task__project", "reviewer").prefetch_related("project__tags", "task__project__tags"),
+        ),
         pk=contribution_id,
     )
     return ok(contribution_payload(contribution))
@@ -1943,18 +1987,24 @@ def admin_contribution_get(request, contribution_id: int):
 
 @api.patch("/admin/contributions/{contribution_id}/review/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 404: ErrorEnvelope, 422: ErrorEnvelope}, tags=["Admin"])
 def admin_contribution_review(request, contribution_id: int, payload: ContributionReviewRequest):
-    auth_error = require_capability(request, "review_contributions")
+    auth_error = require_contribution_review_access(request)
     if auth_error:
         return auth_error
     if payload.status not in REVIEWABLE_CONTRIBUTION_STATUSES:
         return fail("Invalid contribution status.", status=422, code="validation_error")
     with transaction.atomic():
         contribution = get_object_or_404(
-            Contribution.objects.select_for_update()
-            .select_related("user", "user__profile", "project", "project__theme", "task", "task__project", "reviewer")
-            .prefetch_related("project__tags", "task__project__tags"),
+            scoped_contribution_queryset_for_user(
+                request.user,
+                Contribution.objects.select_for_update()
+                .select_related("user", "user__profile", "project", "project__theme", "task", "task__project", "reviewer")
+                .prefetch_related("project__tags", "task__project__tags"),
+            ),
             pk=contribution_id,
         )
+        auth_error = require_contribution_review_access(request, contribution)
+        if auth_error:
+            return auth_error
         before = contribution_payload(contribution)
         contribution.status = payload.status
         contribution.review_comment = payload.review_comment or ""
@@ -2014,10 +2064,12 @@ def admin_audit_log_list(request, actor: str = "", action: str = "", target_type
 
 @api.get("/admin/project-discussions/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope}, tags=["Admin"])
 def admin_project_discussion_list(request, project_id: Optional[int] = None, author_uid: str = "", status: str = "", page: int = 1, page_size: int = 50):
-    auth_error = require_capability(request, "manage_projects")
+    auth_error = require_any_project_management_access(request)
     if auth_error:
         return auth_error
     discussions = ProjectDiscussion.objects.select_related("project", "author", "author__profile", "parent").order_by("-created_at", "-id")
+    if not has_capability(request.user, "manage_projects"):
+        discussions = discussions.filter(project_id__in=project_manager_project_ids_for_user(request.user))
     if project_id:
         discussions = discussions.filter(project_id=project_id)
     if author_uid.strip():
@@ -2029,10 +2081,13 @@ def admin_project_discussion_list(request, project_id: Optional[int] = None, aut
 
 @api.patch("/admin/project-discussions/{discussion_id}/moderation/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 404: ErrorEnvelope, 422: ErrorEnvelope}, tags=["Admin"])
 def admin_project_discussion_moderate(request, discussion_id: int, payload: ProjectDiscussionModerationRequest):
-    auth_error = require_capability(request, "manage_projects")
+    auth_error = require_any_project_management_access(request)
     if auth_error:
         return auth_error
     discussion = get_object_or_404(ProjectDiscussion.objects.select_related("project", "author", "author__profile"), pk=discussion_id)
+    auth_error = require_project_management_access(request, discussion.project, "project_discussion.moderate")
+    if auth_error:
+        return auth_error
     status = str(payload.status or "").strip()
     if status not in ProjectDiscussion.Status.values:
         return fail("Discussion status is invalid.", status=422, code="validation_error")
@@ -2407,10 +2462,11 @@ def admin_project_list(
     page: int = 1,
     page_size: int = 20,
 ):
-    auth_error = require_capability(request, "manage_projects")
+    auth_error = require_any_project_management_access(request)
     if auth_error:
         return auth_error
-    projects = project_stat_annotations(Project.objects.all().select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents"))
+    base_projects = Project.objects.all().select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents")
+    projects = project_stat_annotations(scoped_project_queryset_for_user(request.user, base_projects))
     q = q.strip()
     theme = theme.strip()
     stage = stage.strip()
@@ -2548,7 +2604,7 @@ def admin_project_import_json(request, payload: ProjectBulkImportRequest):
 
 @api.post("/admin/projects/bulk-archive/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 422: ErrorEnvelope}, tags=["Admin"])
 def admin_project_bulk_archive(request, payload: ProjectBulkArchiveRequest):
-    auth_error = require_capability(request, "manage_projects")
+    auth_error = require_any_project_management_access(request)
     if auth_error:
         return auth_error
     ids = sorted({int(value) for value in payload.ids if int(value) > 0})
@@ -2557,6 +2613,10 @@ def admin_project_bulk_archive(request, payload: ProjectBulkArchiveRequest):
     returned_entries = []
     with transaction.atomic():
         projects = list(Project.objects.filter(id__in=ids).order_by("topic_id"))
+        if not has_capability(request.user, "manage_projects"):
+            unmanaged_ids = sorted({project.id for project in projects} - project_manager_project_ids_set(request.user))
+            if unmanaged_ids:
+                return fail("Permission denied.", status=403, code="permission_denied")
         found_ids = {project.id for project in projects}
         missing_ids = [value for value in ids if value not in found_ids]
         before = [{"id": project.id, "topic_id": project.topic_id, "stage": project.stage, "is_public": project.is_public} for project in projects]
@@ -2579,7 +2639,7 @@ def admin_project_bulk_archive(request, payload: ProjectBulkArchiveRequest):
 
 @api.post("/admin/projects/bulk-action/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 422: ErrorEnvelope}, tags=["Admin"])
 def admin_project_bulk_action(request, payload: ProjectBulkActionRequest):
-    auth_error = require_capability(request, "manage_projects")
+    auth_error = require_any_project_management_access(request)
     if auth_error:
         return auth_error
     try:
@@ -2613,6 +2673,10 @@ def admin_project_bulk_action(request, payload: ProjectBulkActionRequest):
     returned_entries = []
     with transaction.atomic():
         projects = list(Project.objects.filter(id__in=ids).prefetch_related("documents").order_by("topic_id"))
+        if not has_capability(request.user, "manage_projects"):
+            unmanaged_ids = sorted({project.id for project in projects} - project_manager_project_ids_set(request.user))
+            if unmanaged_ids:
+                return fail("Permission denied.", status=403, code="permission_denied")
         found_ids = {project.id for project in projects}
         missing_ids = [value for value in ids if value not in found_ids]
         before = [
@@ -2663,10 +2727,10 @@ def admin_project_bulk_action(request, payload: ProjectBulkActionRequest):
 
 @api.get("/admin/projects/{project_id}/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 404: ErrorEnvelope}, tags=["Admin"])
 def admin_project_get(request, project_id: int):
-    auth_error = require_capability(request, "manage_projects")
+    project = get_object_or_404(Project.objects.select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents"), pk=project_id)
+    auth_error = require_project_management_access(request, project, "project.get")
     if auth_error:
         return auth_error
-    project = get_object_or_404(Project.objects.select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents"), pk=project_id)
     return ok(project_detail_payload(project))
 
 
@@ -2725,10 +2789,10 @@ def admin_project_create(request, payload: ProjectWriteRequest):
 
 @api.patch("/admin/projects/{project_id}/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 404: ErrorEnvelope, 409: ErrorEnvelope, 422: ErrorEnvelope, 500: ErrorEnvelope}, tags=["Admin"])
 def admin_project_update(request, project_id: int, payload: ProjectWriteRequest):
-    auth_error = require_capability(request, "manage_projects")
+    project = get_object_or_404(Project.objects.select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents"), pk=project_id)
+    auth_error = require_project_management_access(request, project, "project.update")
     if auth_error:
         return auth_error
-    project = get_object_or_404(Project.objects.select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents"), pk=project_id)
     try:
         before = run_with_database_lock_retry(lambda: project_detail_payload(project))
     except OperationalError as exc:
@@ -2842,10 +2906,10 @@ def admin_project_update(request, project_id: int, payload: ProjectWriteRequest)
 
 @api.delete("/admin/projects/{project_id}/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope, 404: ErrorEnvelope}, tags=["Admin"])
 def admin_project_delete(request, project_id: int):
-    auth_error = require_capability(request, "manage_projects")
+    project = get_object_or_404(Project.objects.select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents"), pk=project_id)
+    auth_error = require_project_management_access(request, project, "project.delete")
     if auth_error:
         return auth_error
-    project = get_object_or_404(Project.objects.select_related("theme", "created_by", "created_by__profile").prefetch_related("tags", "documents"), pk=project_id)
     before = project_detail_payload(project)
     document_paths = [document.path for document in project.documents.all()]
     for path in document_paths:
@@ -2857,10 +2921,10 @@ def admin_project_delete(request, project_id: int):
 
 @api.get("/admin/project-documents/", response={200: Envelope, 401: ErrorEnvelope, 403: ErrorEnvelope}, tags=["Admin"])
 def admin_project_document_list(request, project_id: int):
-    auth_error = require_capability(request, "manage_projects")
+    project = get_object_or_404(Project, pk=project_id)
+    auth_error = require_project_management_access(request, project, "project_document.list")
     if auth_error:
         return auth_error
-    project = get_object_or_404(Project, pk=project_id)
     documents = project_documents_for(project)
     return ok({"project_id": project.id, "documents": [document_payload(document) for document in documents]})
 
@@ -2871,11 +2935,11 @@ def admin_project_document_list(request, project_id: int):
     tags=["Admin"],
 )
 def admin_project_document_upload(request):
-    auth_error = require_capability(request, "manage_projects")
-    if auth_error:
-        return auth_error
     project_id = request.POST.get("project_id")
     project = get_object_or_404(Project, pk=project_id)
+    auth_error = require_project_management_access(request, project, "project_document.upload")
+    if auth_error:
+        return auth_error
     return save_project_detail_pdf(request, project, "project_document.upload")
 
 
@@ -2957,10 +3021,10 @@ def save_project_detail_pdf(request, project, audit_action):
     tags=["Admin"],
 )
 def admin_project_document_update(request, document_id: int, payload: ProjectDocumentWriteRequest):
-    auth_error = require_capability(request, "manage_projects")
+    document = get_object_or_404(ProjectDocument.objects.select_related("project"), pk=document_id)
+    auth_error = require_project_management_access(request, document.project, "project_document.update")
     if auth_error:
         return auth_error
-    document = get_object_or_404(ProjectDocument.objects.select_related("project"), pk=document_id)
     before = document_payload(document)
     data = payload.model_dump(exclude_unset=True, exclude_none=True)
     if "doc_type" in data:
@@ -2994,10 +3058,10 @@ def admin_project_document_update(request, document_id: int, payload: ProjectDoc
     tags=["Admin"],
 )
 def admin_project_document_delete(request, document_id: int):
-    auth_error = require_capability(request, "manage_projects")
+    document = get_object_or_404(ProjectDocument.objects.select_related("project"), pk=document_id)
+    auth_error = require_project_management_access(request, document.project, "project_document.delete")
     if auth_error:
         return auth_error
-    document = get_object_or_404(ProjectDocument.objects.select_related("project"), pk=document_id)
     return delete_project_document_for_request(request, document, "project_document.delete")
 
 
@@ -3211,6 +3275,8 @@ def claim_project(request, project_id: int, payload: ClaimRequest):
             message = f"申请认领论文第一单位：{claimed_unit_name}" if claimed_unit_name else "申请认领论文第一单位"
     else:
         claimed_unit_name = ""
+        if not message and claim_type == ClaimType.PROJECT_MANAGER:
+            message = "申请担任项目经理"
     try:
         def submit_claim():
             with transaction.atomic():
@@ -3512,6 +3578,134 @@ def require_content_backup_capability(request):
     if not has_capability(request.user, "manage_themes"):
         return fail("Permission denied.", status=403, code="permission_denied")
     return None
+
+
+def user_has_assigned_project_management(user):
+    return bool(project_manager_project_ids_for_user(user))
+
+
+def project_manager_project_ids_set(user):
+    return set(project_manager_project_ids_for_user(user))
+
+
+def can_manage_project_instance(user, project):
+    if has_capability(user, "manage_projects"):
+        return True
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return bool(project and project.id in project_manager_project_ids_set(user))
+
+
+def can_manage_project_id(user, project_id):
+    if has_capability(user, "manage_projects"):
+        return True
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return int(project_id) in project_manager_project_ids_set(user)
+
+
+def require_project_manager_console(request):
+    auth_error = require_login(request)
+    if auth_error:
+        return auth_error
+    if has_capability(request.user, "view_admin_console") or user_has_assigned_project_management(request.user):
+        return None
+    audit(
+        request.user,
+        "permission.denied",
+        "Capability",
+        "project_manager_console",
+        status="failed",
+        error_code="permission_denied",
+        error_message="Permission denied.",
+    )
+    return fail("Permission denied.", status=403, code="permission_denied")
+
+
+def require_project_management_access(request, project, action):
+    auth_error = require_login(request)
+    if auth_error:
+        return auth_error
+    if can_manage_project_instance(request.user, project):
+        return None
+    audit(
+        request.user,
+        action,
+        "Project",
+        getattr(project, "id", ""),
+        before=project_detail_payload(project) if project else None,
+        status="failed",
+        error_code="permission_denied",
+        error_message="Permission denied.",
+    )
+    return fail("Permission denied.", status=403, code="permission_denied")
+
+
+def require_any_project_management_access(request):
+    auth_error = require_login(request)
+    if auth_error:
+        return auth_error
+    if has_capability(request.user, "manage_projects") or user_has_assigned_project_management(request.user):
+        return None
+    audit(
+        request.user,
+        "permission.denied",
+        "Capability",
+        "manage_assigned_projects",
+        status="failed",
+        error_code="permission_denied",
+        error_message="Permission denied.",
+    )
+    return fail("Permission denied.", status=403, code="permission_denied")
+
+
+def scoped_project_queryset_for_user(user, queryset):
+    if has_capability(user, "manage_projects"):
+        return queryset
+    managed_ids = project_manager_project_ids_for_user(user)
+    if not managed_ids:
+        return queryset.none()
+    return queryset.filter(id__in=managed_ids)
+
+
+def scoped_interaction_queryset_for_user(user, queryset):
+    if has_capability(user, "review_interactions"):
+        return queryset
+    managed_ids = project_manager_project_ids_for_user(user)
+    if not managed_ids:
+        return queryset.none()
+    return queryset.filter(project_id__in=managed_ids)
+
+
+def require_contribution_review_access(request, contribution=None):
+    auth_error = require_login(request)
+    if auth_error:
+        return auth_error
+    if has_capability(request.user, "review_contributions"):
+        return None
+    if contribution and can_manage_project_id(request.user, contribution.project_id):
+        return None
+    if contribution is None and has_capability(request.user, "review_assigned_project_contributions"):
+        return None
+    audit(
+        request.user,
+        "permission.denied",
+        "Capability" if contribution is None else "Contribution",
+        "review_assigned_project_contributions" if contribution is None else contribution.pk,
+        status="failed",
+        error_code="permission_denied",
+        error_message="Permission denied.",
+    )
+    return fail("Permission denied.", status=403, code="permission_denied")
+
+
+def scoped_contribution_queryset_for_user(user, queryset):
+    if has_capability(user, "review_contributions"):
+        return queryset
+    managed_ids = project_manager_project_ids_for_user(user)
+    if not managed_ids:
+        return queryset.none()
+    return queryset.filter(project_id__in=managed_ids)
 
 
 def user_can_bypass_project_upload_quota(user):
@@ -3924,7 +4118,7 @@ def backup_date(value, message):
 
 
 def require_user_project_document_access(request, project, action):
-    if has_capability(request.user, "manage_projects"):
+    if can_manage_project_instance(request.user, project):
         return None
     if project.created_by_id != request.user.id:
         audit(
@@ -3954,7 +4148,7 @@ def require_user_project_document_access(request, project, action):
 
 
 def require_project_owner_or_admin(request, project, action):
-    if project.created_by_id == request.user.id or has_capability(request.user, "manage_projects"):
+    if project.created_by_id == request.user.id or can_manage_project_instance(request.user, project):
         return None
     audit(
         request.user,
@@ -4333,7 +4527,7 @@ def get_visible_project_for_project_page(request, project_id):
 def can_view_project_private_content(user, project):
     if not getattr(user, "is_authenticated", False):
         return False
-    return bool(has_capability(user, "manage_projects") or project.created_by_id == user.id)
+    return bool(can_manage_project_instance(user, project) or project.created_by_id == user.id)
 
 
 def project_progress_documents_queryset(project, include_private=False):
@@ -4387,7 +4581,7 @@ def validate_discussion_content(content):
 def can_manage_discussion(user, discussion):
     if not getattr(user, "is_authenticated", False):
         return False
-    return bool(has_capability(user, "manage_projects") or discussion.author_id == user.id)
+    return bool(can_manage_project_instance(user, discussion.project) or discussion.author_id == user.id)
 
 
 def discussion_audit_snapshot(discussion):
@@ -4620,6 +4814,8 @@ def claim_type_label(claim_type):
 def claim_relation_label(claim_type):
     if claim_type == ClaimType.LEADER:
         return "项目负责人认领"
+    if claim_type == ClaimType.PROJECT_MANAGER:
+        return "项目经理申请"
     if claim_type == ClaimType.PAPER_FIRST_UNIT:
         return "论文第一单位认领"
     return claim_type_label(claim_type)
@@ -4778,6 +4974,8 @@ def interest_team_role_key(interest):
         role_type = RoleType.UNDERGRAD_OR_BELOW
     if role_type == RoleType.DOCTOR:
         return "doctor"
+    if role_type == RoleType.ENGINEER:
+        return "engineer"
     if role_type in STUDENT_TEAM_ROLE_TYPES:
         return "student"
     if role_type == RoleType.PHD_OR_ABOVE:
@@ -4786,7 +4984,7 @@ def interest_team_role_key(interest):
 
 
 def viewer_team_role_keys(active_interests, active_claims):
-    order = {"doctor": 0, "student": 1, "mentor": 2, "leader": 3}
+    order = {"doctor": 0, "student": 1, "engineer": 2, "mentor": 3, "leader": 4, "project_manager": 5}
     keys = set()
     for interest in active_interests:
         key = interest_team_role_key(interest)
@@ -4795,6 +4993,8 @@ def viewer_team_role_keys(active_interests, active_claims):
     for claim in active_claims:
         if claim.claim_type == ClaimType.LEADER:
             keys.add("leader")
+        if claim.claim_type == ClaimType.PROJECT_MANAGER:
+            keys.add("project_manager")
     return sorted(keys, key=lambda item: order.get(item, len(order)))
 
 
@@ -4823,10 +5023,13 @@ def project_team_contact_groups(project, include_wechat=False):
     claims = ProjectClaimIntent.objects.filter(
         project=project,
         status=InteractionStatus.APPROVED,
-        claim_type=ClaimType.LEADER,
+        claim_type__in=[ClaimType.LEADER, ClaimType.PROJECT_MANAGER],
     ).exclude(user__profile__uid=PLATFORM_ADMIN_UID).select_related("user", "user__profile")
     for claim in claims:
-        add_member("leader", claim.user)
+        if claim.claim_type == ClaimType.LEADER:
+            add_member("leader", claim.user)
+        elif claim.claim_type == ClaimType.PROJECT_MANAGER:
+            add_member("project_manager", claim.user)
 
     return [
         {

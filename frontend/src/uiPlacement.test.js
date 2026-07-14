@@ -361,7 +361,7 @@ test("modal overlays lock the page scroll behind dialogs", () => {
 });
 
 test("admin theme management exposes dataset description pdf workflow", () => {
-  assert.match(mainSource, />主题管理<\/button>/);
+  assert.match(mainSource, /label:\s*"主题管理"/);
   assert.match(mainSource, /主题配置、首页筛选和数据集说明 PDF 都在这里统一维护。/);
   assert.match(mainSource, />新增主题</);
   assert.match(mainSource, /state\.admin\.themeFormOpen/);
@@ -391,7 +391,7 @@ test("admin theme management exposes dataset description pdf workflow", () => {
 
 test("admin backup restore is exposed as a dedicated management tab", () => {
   assert.match(mainSource, /state\.admin\.activeTab === 'backup'/);
-  assert.match(mainSource, />备份恢复<\/button>/);
+  assert.match(mainSource, /label:\s*"备份恢复"/);
   assert.match(mainSource, /function exportContentBackup\(\)/);
   assert.match(mainSource, /function restoreContentBackup\(\)/);
   assert.match(mainSource, /adminExportContentBackup/);
@@ -681,13 +681,13 @@ test("admin project management supports bulk archive selection", () => {
 });
 
 test("admin application approval keeps only interaction review in the approval panel", () => {
-  assert.match(mainSource, />申请审批<\/button>/);
+  assert.match(mainSource, /label:\s*"申请审批"/);
   assert.doesNotMatch(mainSource, />任务审批<\/button>/);
   assert.doesNotMatch(mainSource, />协作管理<\/button>/);
   assert.doesNotMatch(mainSource, />协作审核<\/button>/);
   assert.doesNotMatch(mainSource, /组队看板/);
   assert.doesNotMatch(mainSource, /已审核项目状态/);
-  assert.match(mainSource, />任务管理<\/button>/);
+  assert.match(mainSource, /label:\s*"任务管理"/);
   assert.doesNotMatch(mainSource, /prepareTaskForProject\(group\.project\)/);
   assert.doesNotMatch(mainSource, /reviewInteraction\(item,\s*'recorded'\)/);
   assert.doesNotMatch(mainSource.match(/async function reviewInteraction\(item,\s*status\)[\s\S]*?\n    \}/)?.[0] || "", /openReviewModal|window\.prompt|review_note/);
@@ -805,7 +805,8 @@ test("project lifecycle actions are gated by project stage and review status", (
   assert.match(mainSource, /window\.addEventListener\("resize",\s*handleSponsorPopoverViewportChange\)/);
   assert.match(mainSource, /window\.removeEventListener\("resize",\s*handleSponsorPopoverViewportChange\)/);
   assert.match(mainSource, /await refreshProjectStatus\(project\)/);
-  assert.match(mainSource, /\["undergrad_or_below", "master_student", "phd_student", "engineer"\]\.includes\(roleType\)\) return "学生";/);
+  assert.match(mainSource, /\["undergrad_or_below", "master_student", "phd_student"\]\.includes\(roleType\)\) return "学生";/);
+  assert.match(mainSource, /if \(roleType === "engineer"\) return "工程师";/);
   assert.match(mainSource, /if \(roleType === "phd_or_above"\) return "大学老师";/);
   assert.doesNotMatch(mainSource, /if \(roleType === "engineer"\) return "AI工程师";/);
   assert.match(mainSource, /function participationRoleForCurrentUser\(\)[\s\S]*?return "学生";[\s\S]*?function markProjectInterestSubmitted/);
@@ -922,7 +923,7 @@ test("claim reason controls remain focusable when unavailable", () => {
 });
 
 test("task result submission supports documents without admin review actions", () => {
-  assert.match(mainSource, />任务管理<\/button>/);
+  assert.match(mainSource, /label:\s*"任务管理"/);
   assert.match(mainSource, /<h2>任务管理<\/h2>/);
   assert.match(apiSource, /createMeContributionWithFile:\s*\(formData\)\s*=>\s*requestForm\("\/api\/me\/contributions\/upload\/",\s*formData\)/);
   assert.match(mainSource, /function setContributionFile\(event\)/);
