@@ -8,7 +8,7 @@ PROJECT_FIELD_CONTRACT = [
     {"name": "clinical_endpoint", "label": "临床终点（选填，250字以内）", "type": "string", "required": False, "source": "project.clinical_endpoint"},
     {"name": "existing_foundation", "label": "已有基础（选填，250字以内）", "type": "string", "required": False, "source": "project.existing_foundation"},
     {"name": "tags", "label": "标签/关键词（选填，数组或逗号分隔字符串）", "type": "array|string", "required": False, "source": "project.tags"},
-    {"name": "target_venue", "label": "目标期刊/会议（选填，255字以内）", "type": "string", "required": False, "source": "project.target_venue"},
+    {"name": "target_venue", "label": "目标期刊（选填，留空默认为医学3区，255字以内）", "type": "string", "required": False, "source": "project.target_venue"},
     {"name": "stage", "label": "阶段", "type": "enum", "required": False, "source": "ProjectStage"},
     {"name": "is_public", "label": "是否公开", "type": "boolean", "required": False, "source": "project.is_public"},
 ]
@@ -25,13 +25,13 @@ PROJECT_JSON_TEMPLATE = """[
     "clinical_endpoint": "250字以内说明临床终点",
     "existing_foundation": "250字以内说明已有基础",
     "tags": ["关键词1", "关键词2"],
-    "target_venue": "目标期刊/会议"
+    "target_venue": "npj Digital Medicine"
   },
   {
     "theme": "示例主题",
     "title": "第二个中文课题标题",
     "title_en": "",
-    "summary": "第二个课题摘要",
+    "summary": "第二个课题摘要；省略目标期刊时默认使用医学3区",
     "tags": "关键词1，关键词2"
   }
 ]

@@ -23,8 +23,29 @@ export function fixture() {
   return JSON.parse(readFileSync(path.resolve(here, ".state/fixture.json"), "utf8"));
 }
 
+export async function stubExternalFonts(context) {
+  await context.route("https://fonts.googleapis.com/**", (route) => {
+    const isMaterialSymbols = route.request().url().includes("Material+Symbols+Rounded");
+    return route.fulfill({
+      status: 200,
+      contentType: "text/css",
+      body: isMaterialSymbols
+        ? `.material-symbols-rounded {
+            display: inline-block;
+            width: 1em;
+            height: 1em;
+            overflow: hidden;
+            color: transparent;
+            line-height: 1;
+            white-space: nowrap;
+          }`
+        : "",
+    });
+  });
+}
+
 export async function loginAs(page, username, password = "StrongPass12345") {
-  await page.goto("/#/login");
+  await page.goto("/#/login", { waitUntil: "domcontentloaded" });
   await page.getByLabel("用户名").fill(username);
   await page.getByLabel("密码").fill(password);
   await page.locator(".auth-card").getByRole("button", { name: /^登录$/ }).click();

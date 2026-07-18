@@ -1,11 +1,21 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { expectNoIntersection, expectWithinViewport, fixture, loginAs, repoRoot, resetE2EData } from "./helpers.js";
+import {
+  expectNoIntersection,
+  expectWithinViewport,
+  fixture,
+  loginAs,
+  repoRoot,
+  resetE2EData,
+  stubExternalFonts,
+} from "./helpers.js";
 
 const APPROVAL_SCREENSHOT_DIR = path.join(repoRoot(), "docs/qa/screenshots/approval-workflow-2026-06-19");
+const TARGET_VENUE_SCREENSHOT_DIR = path.join(repoRoot(), "docs/qa/screenshots/target-journal-admin-number-2026-07-18");
 
-test.beforeEach(() => {
+test.beforeEach(async ({ context }) => {
+  await stubExternalFonts(context);
   resetE2EData();
 });
 
@@ -20,7 +30,7 @@ async function captureApprovalScreenshot(page, testInfo, fileName, projectName =
 }
 
 async function ensureHomeLoaded(page) {
-  await page.goto("/#/");
+  await page.goto("/#/", { waitUntil: "domcontentloaded" });
   await page.getByTestId("project-card").first().waitFor();
 }
 
@@ -44,6 +54,35 @@ async function expectReachableWithinPage(page, locator) {
   expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1);
 }
 
+async function expectReadableContrast(locator, minimum = 4.5) {
+  const contrast = await locator.evaluate((element) => {
+    const parseRgb = (value) => {
+      const match = String(value || "").match(/rgba?\(([^)]+)\)/i);
+      if (!match) return null;
+      const parts = match[1].split(",").map((part) => Number(part.trim()));
+      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+    };
+    const luminance = ({ r, g, b }) => {
+      const channels = [r, g, b].map((channel) => {
+        const normalized = channel / 255;
+        return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    };
+    const foreground = parseRgb(getComputedStyle(element).color);
+    let background = null;
+    for (let current = element; current && !background; current = current.parentElement) {
+      const candidate = parseRgb(getComputedStyle(current).backgroundColor);
+      if (candidate && candidate.a > 0.99) background = candidate;
+    }
+    background ||= { r: 255, g: 255, b: 255, a: 1 };
+    const lighter = Math.max(luminance(foreground), luminance(background));
+    const darker = Math.min(luminance(foreground), luminance(background));
+    return (lighter + 0.05) / (darker + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(minimum);
+}
+
 test("home page has no horizontal overflow and mobile first screen exposes title and status", async ({ page }) => {
   await ensureHomeLoaded(page);
   await expectPageNoHorizontalOverflow(page);
@@ -56,6 +95,65 @@ test("home page has no horizontal overflow and mobile first screen exposes title
   const stripBox = await firstStrip.boundingBox();
   expect(titleBox.y).toBeLessThan(page.viewportSize().height);
   expect(stripBox.y).toBeLessThan(page.viewportSize().height);
+});
+
+test("project target venue aligns responsively and admin titles include the project number", async ({ page }, testInfo) => {
+  const data = fixture();
+  await ensureHomeLoaded(page);
+  await expectPageNoHorizontalOverflow(page);
+
+  const defaultCard = projectCardByTitle(page, data.projects.public_title);
+  const customCard = projectCardByTitle(page, data.projects.with_relations_title);
+  const defaultVenue = defaultCard.getByTestId("project-target-venue");
+  const customVenue = customCard.getByTestId("project-target-venue");
+  await expect(defaultVenue).toHaveText("目标期刊：医学3区");
+  await expect(customVenue).toHaveText(`目标期刊：${data.projects.with_relations_target_venue}`);
+  await expect(defaultVenue).toHaveCSS("color", "rgb(180, 35, 24)");
+  await expect(customVenue).toHaveCSS("color", "rgb(180, 35, 24)");
+  await expectReadableContrast(defaultVenue);
+  await expectReadableContrast(customVenue);
+
+  for (const card of [defaultCard, customCard]) {
+    await expectLocalNoHorizontalOverflow(card);
+    await expectLocalNoHorizontalOverflow(card.getByTestId("project-title-row"));
+  }
+
+  const row = customCard.getByTestId("project-title-row");
+  const title = customCard.getByTestId("project-title-link");
+  const [rowBox, titleBox, venueBox] = await Promise.all([row.boundingBox(), title.boundingBox(), customVenue.boundingBox()]);
+  const desktopLayout = ["desktop-1440", "narrow-960", "tablet-768"].includes(testInfo.project.name);
+  if (desktopLayout) {
+    expect(Math.abs(titleBox.y - venueBox.y)).toBeLessThanOrEqual(8);
+    expect(venueBox.x - (titleBox.x + titleBox.width)).toBeGreaterThanOrEqual(16);
+    expectNoIntersection(titleBox, venueBox);
+  } else {
+    expect(venueBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height - 1);
+  }
+  expect(Math.abs(rowBox.x + rowBox.width - (venueBox.x + venueBox.width))).toBeLessThanOrEqual(1);
+
+  if (["desktop-1440", "mobile-390"].includes(testInfo.project.name)) {
+    mkdirSync(TARGET_VENUE_SCREENSHOT_DIR, { recursive: true });
+    await page.screenshot({
+      path: path.join(TARGET_VENUE_SCREENSHOT_DIR, `project-target-venue-${testInfo.project.name}.png`),
+      fullPage: true,
+    });
+  }
+
+  if (testInfo.project.name === "desktop-1440") {
+    await loginAs(page, data.users.admin, data.users.password);
+    await page.goto("/#/admin");
+    await page.getByRole("button", { name: "课题管理", exact: true }).click();
+    const adminRow = page.getByTestId("admin-project-row").filter({ hasText: data.projects.public_title }).first();
+    const adminTitle = adminRow.getByTestId("admin-project-title");
+    await expect(adminRow).toBeVisible();
+    await expect(adminTitle).toHaveText(`T${String(data.projects.public_topic_id).padStart(4, "0")}: ${data.projects.public_title}`);
+    await expect(adminRow.locator("small").filter({ hasText: /^T9901$/ })).toHaveCount(0);
+    await expectLocalNoHorizontalOverflow(adminTitle);
+    await page.screenshot({
+      path: path.join(TARGET_VENUE_SCREENSHOT_DIR, "admin-project-number-desktop-1440.png"),
+      fullPage: true,
+    });
+  }
 });
 
 test("compact home project cards keep visible content inside the card", async ({ page }, testInfo) => {

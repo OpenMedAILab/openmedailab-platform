@@ -56,6 +56,37 @@ test("project title opens progress page while pdf actions still open documents",
   assert.doesNotMatch(mainSource, /navigate\("space"/);
 });
 
+test("project target venue and admin project number follow the responsive display contract", () => {
+  assert.match(mainSource, /const DEFAULT_TARGET_VENUE = "医学3区";/);
+  assert.match(mainSource, /function projectTargetVenue\(project\)/);
+  assert.match(mainSource, /return String\(project\?\.target_venue \|\| ""\)\.trim\(\) \|\| DEFAULT_TARGET_VENUE;/);
+  assert.match(mainSource, /projectCardTitle,\s*projectTargetVenue,/);
+  assert.match(mainSource, /class="project-title-row" data-testid="project-title-row"/);
+  assert.match(mainSource, /class="project-target-venue" data-testid="project-target-venue">目标期刊：\{\{ projectTargetVenue\(project\) \}\}/);
+  assert.match(mainSource, /target_venue: DEFAULT_TARGET_VENUE/);
+  assert.match(mainSource, /target_venue: String\(project\.target_venue \|\| ""\)\.trim\(\) \|\| DEFAULT_TARGET_VENUE/);
+  assert.match(mainSource, /target_venue: String\(form\.target_venue \|\| ""\)\.trim\(\)/);
+  assert.match(mainSource, /id="admin-project-target-venue"[\s\S]*?maxlength="255"[\s\S]*?aria-describedby="admin-project-target-venue-help"/);
+  assert.match(mainSource, /id="user-project-target-venue"[\s\S]*?maxlength="255"[\s\S]*?aria-describedby="user-project-target-venue-help"/);
+  assert.match(mainSource, /留空将使用医学3区。/);
+
+  assert.match(cssRuleBlock(":root"), /--project-target-venue:\s*#b42318;/);
+  assert.match(cssRuleBlock(".project-title-row"), /grid-template-columns:\s*minmax\(0,\s*1fr\) minmax\(180px,\s*34%\);/);
+  assert.match(cssRuleBlock(".project-title-row"), /gap:\s*16px;/);
+  assert.match(cssRuleBlock(".project-target-venue"), /color:\s*var\(--project-target-venue\);/);
+  assert.match(cssRuleBlock(".project-card .project-target-venue"), /color:\s*var\(--project-target-venue\);/);
+  assert.match(cssRuleBlock(".project-target-venue"), /text-align:\s*right;/);
+  assert.match(cssRuleBlock(".project-target-venue"), /overflow-wrap:\s*anywhere;/);
+  const media640 = mediaRange("@media (max-width: 640px)", "@media (max-width: 380px)");
+  assert.match(cssRuleBlock(".project-title-row", media640), /grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.match(cssRuleBlock(".project-target-venue", media640), /width:\s*100%;/);
+
+  assert.match(mainSource, /data-testid="admin-project-row"/);
+  assert.match(mainSource, /class="admin-project-title" data-testid="admin-project-title">\{\{ projectCardTitle\(project\) \}\}/);
+  assert.doesNotMatch(mainSource, /<strong>\{\{ project\.title \}\}<\/strong>\s*<small>\{\{ topicCode\(project\) \}\}<\/small>/);
+  assert.match(cssRuleBlock(".admin-project-title"), /overflow-wrap:\s*anywhere;/);
+});
+
 test("project discussion is a standalone route instead of embedded inside progress", () => {
   assert.match(mainSource, /parts\[2\] === "discussion"/);
   assert.match(mainSource, /name: "projectDiscussion"/);

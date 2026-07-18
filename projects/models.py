@@ -30,6 +30,18 @@ RECRUITING_PROJECT_STAGES = [
     ProjectStage.TEAM_BUILDING,
 ]
 
+DEFAULT_TARGET_VENUE = "医学3区"
+TARGET_VENUE_MAX_LENGTH = 255
+
+
+def normalize_target_venue(value):
+    target_venue = str(value or "").strip()
+    if not target_venue:
+        return DEFAULT_TARGET_VENUE
+    if len(target_venue) > TARGET_VENUE_MAX_LENGTH:
+        raise ValueError(f"目标期刊不能超过{TARGET_VENUE_MAX_LENGTH}个字符。")
+    return target_venue
+
 
 class Theme(models.Model):
     name = models.CharField(max_length=120, unique=True)
@@ -70,7 +82,7 @@ class Project(models.Model):
     existing_foundation = models.CharField(max_length=250, blank=True)
     team_requirements = models.TextField(blank=True)
     project_progress = models.TextField(blank=True)
-    target_venue = models.CharField(max_length=255, blank=True)
+    target_venue = models.CharField(max_length=TARGET_VENUE_MAX_LENGTH, blank=True, default=DEFAULT_TARGET_VENUE)
     theme = models.ForeignKey(Theme, on_delete=models.SET_NULL, null=True, blank=True, related_name="projects")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="uploaded_projects")
     stage = models.CharField(max_length=32, choices=ProjectStage.choices, default=ProjectStage.DRAFT)

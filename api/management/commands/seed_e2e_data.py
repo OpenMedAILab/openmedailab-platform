@@ -86,6 +86,7 @@ class Command(BaseCommand):
                 stage=ProjectStage.TEAM_BUILDING,
                 owner=owner,
                 theme=theme,
+                target_venue="The Lancet Digital Health · Long custom target venue for responsive layout verification",
             )
             claim_pending = self.project(
                 topic_id=9903,
@@ -256,6 +257,7 @@ class Command(BaseCommand):
                             "with_relations_id": with_relations.id,
                             "with_relations_title": with_relations.title,
                             "with_relations_topic_id": with_relations.topic_id,
+                            "with_relations_target_venue": with_relations.target_venue,
                             "claim_pending_id": claim_pending.id,
                             "claim_pending_title": claim_pending.title,
                             "claim_occupied_id": claim_occupied.id,
@@ -305,21 +307,24 @@ class Command(BaseCommand):
         profile.save()
         return user
 
-    def project(self, topic_id, title, stage, owner, theme):
+    def project(self, topic_id, title, stage, owner, theme, target_venue=None):
+        defaults = {
+            "title": title,
+            "title_en": title,
+            "summary": f"{title} 摘要，用于浏览器验收。",
+            "problem_statement": "E2E 科学问题",
+            "clinical_endpoint": "E2E 临床终点",
+            "existing_foundation": "E2E 已有基础",
+            "theme": theme,
+            "created_by": owner,
+            "stage": stage,
+            "is_public": True,
+            "source_payload": {"seed_namespace": "e2e"},
+        }
+        if target_venue is not None:
+            defaults["target_venue"] = target_venue
         project, _ = Project.objects.update_or_create(
             topic_id=topic_id,
-            defaults={
-                "title": title,
-                "title_en": title,
-                "summary": f"{title} 摘要，用于浏览器验收。",
-                "problem_statement": "E2E 科学问题",
-                "clinical_endpoint": "E2E 临床终点",
-                "existing_foundation": "E2E 已有基础",
-                "theme": theme,
-                "created_by": owner,
-                "stage": stage,
-                "is_public": True,
-                "source_payload": {"seed_namespace": "e2e"},
-            },
+            defaults=defaults,
         )
         return project

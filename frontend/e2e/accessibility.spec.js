@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
-import { fixture, resetE2EData } from "./helpers.js";
+import { fixture, resetE2EData, stubExternalFonts } from "./helpers.js";
 
-test.beforeEach(() => {
+test.beforeEach(async ({ context }) => {
+  await stubExternalFonts(context);
   resetE2EData();
 });
 
 test("release modal traps focus, closes with escape, and restores focus", async ({ page }) => {
-  await page.goto("/#/");
+  await page.goto("/#/", { waitUntil: "domcontentloaded" });
   const trigger = page.getByRole("button", { name: /v\d+\.\d+\.\d+/ }).first();
   await trigger.focus();
   await trigger.click();
@@ -29,7 +30,7 @@ test("release modal traps focus, closes with escape, and restores focus", async 
 
 test("toast announces login-required feedback through a polite live region", async ({ page }) => {
   const data = fixture();
-  await page.goto(`/#/project/${data.projects.public_id}`);
+  await page.goto(`/#/project/${data.projects.public_id}`, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: /^点赞$/ }).click();
 
   const toast = page.locator("[role='status'][aria-live='polite'][aria-atomic='true']").filter({ hasText: /请先登录|登录/ });
@@ -37,7 +38,7 @@ test("toast announces login-required feedback through a polite live region", asy
 });
 
 test("confirm overlay z-index stays above business modal overlays", async ({ page }) => {
-  await page.goto("/#/");
+  await page.goto("/#/", { waitUntil: "domcontentloaded" });
   const zValues = await page.evaluate(() => {
     const modal = document.createElement("div");
     modal.className = "form-modal-backdrop";

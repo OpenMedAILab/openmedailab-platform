@@ -7,7 +7,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.utils.text import slugify
 
-from .models import ImportLog, Project, ProjectStage, ProjectTag, Tag, Theme
+from .models import ImportLog, Project, ProjectStage, ProjectTag, Tag, Theme, normalize_target_venue
 
 
 STAGE_MAP = {
@@ -150,7 +150,7 @@ def normalize_project_item(item, source_label="api-json", allow_create_theme=Tru
             "existing_foundation": item.get("existing_foundation", ""),
             "team_requirements": item.get("team_requirements", ""),
             "project_progress": item.get("project_progress", ""),
-            "target_venue": item.get("target_venue", ""),
+            "target_venue": normalize_target_venue(item.get("target_venue")),
             "theme": theme_from_item(item, allow_create_theme=allow_create_theme),
             "stage": normalize_stage(item.get("stage")),
             "started_at": normalize_date(item.get("started_at")),

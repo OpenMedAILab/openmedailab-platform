@@ -12,6 +12,7 @@
   --green: #10b981;
   --amber: #f59e0b;
   --red: #ef4444;
+  --project-target-venue: #b42318;
   --shadow: 0 20px 40px -10px rgba(0, 0, 0, 0.05);
   --radius: 8px;
 }
@@ -1164,6 +1165,30 @@ textarea:focus {
   overflow-wrap: anywhere;
 }
 
+.project-title-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 34%);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.project-title-row h3 {
+  min-width: 0;
+}
+
+.project-target-venue {
+  justify-self: end;
+  min-width: 0;
+  margin: 3px 0 0;
+  color: var(--project-target-venue);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
 .project-card-bottom {
   display: grid;
   gap: 6px;
@@ -1314,6 +1339,10 @@ textarea:focus {
   margin: 0;
   color: var(--muted);
   line-height: 1.65;
+}
+
+.project-card .project-target-venue {
+  color: var(--project-target-venue);
 }
 
 .project-key-fields {
@@ -2821,6 +2850,10 @@ html:not(.material-symbols-ready) .project-interaction-actions button {
   margin-bottom: 4px;
   color: var(--text);
   line-height: 1.4;
+}
+
+.admin-project-title {
+  overflow-wrap: anywhere;
 }
 
 .admin-table-row small,
@@ -4824,6 +4857,16 @@ code {
 }
 
 @media (max-width: 640px) {
+  .project-title-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .project-target-venue {
+    width: 100%;
+    margin-top: 0;
+  }
+
   .topbar {
     top: 6px;
     width: calc(100% - 12px);
