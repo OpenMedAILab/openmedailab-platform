@@ -42,7 +42,21 @@ test("parseProjectJsonImport maps json array records to strict project payloads"
   assert.equal(rows[0].errors.length, 0);
   assert.equal(rows[1].payload.topic_id, null);
   assert.deepEqual(rows[1].payload.tags, ["DME", "OCT", "疗效预测"]);
+  assert.equal(rows[1].payload.target_venue, "医学3区");
   assert.equal(rows[1].errors.length, 0);
+});
+
+test("parseProjectJsonImport previews missing and blank target venues with the backend default", () => {
+  const rows = parseProjectJsonImport(
+    JSON.stringify([
+      { theme: "眼底病", title: "省略目标期刊", summary: "使用默认期刊。" },
+      { theme: "眼底病", title: "空白目标期刊", summary: "使用默认期刊。", target_venue: "  \t\n" }
+    ]),
+    "target-venue-defaults.json"
+  );
+
+  assert.deepEqual(rows.map((row) => row.payload.target_venue), ["医学3区", "医学3区"]);
+  assert.deepEqual(rows.map((row) => row.errors), [[], []]);
 });
 
 test("parseProjectJsonImport rejects jsonl files", () => {

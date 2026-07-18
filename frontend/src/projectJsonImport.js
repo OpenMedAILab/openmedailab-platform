@@ -12,6 +12,8 @@ const ALLOWED_FIELDS = new Set([
   "target_venue"
 ]);
 
+const DEFAULT_TARGET_VENUE = "医学3区";
+
 const REQUIRED_FIELDS = [
   ["title", "Title（中文）"],
   ["theme", "主题"],
@@ -139,7 +141,7 @@ function normalizeRecord(record, sourcePath) {
     clinical_endpoint: normalizeString(record.clinical_endpoint),
     existing_foundation: normalizeString(record.existing_foundation),
     tags: normalizeStringList(record.tags ?? record.keywords),
-    target_venue: normalizeString(record.target_venue),
+    target_venue: normalizeString(record.target_venue) || DEFAULT_TARGET_VENUE,
     stage: "draft",
     is_public: false
   };

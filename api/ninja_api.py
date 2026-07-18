@@ -63,6 +63,7 @@ from interactions.services import project_stat_annotations, recalculate_project_
 from projects.contracts import PROJECT_FIELD_CONTRACT, PROJECT_JSON_TEMPLATE
 from projects.importing import create_project, unique_slug, update_project, upsert_project_with_instance
 from projects.models import (
+    DEFAULT_TARGET_VENUE,
     FOLLOWABLE_PROJECT_STAGES,
     PUBLIC_PROJECT_STAGES,
     RECRUITING_PROJECT_STAGES,
@@ -76,6 +77,7 @@ from projects.models import (
     Tag,
     Theme,
     ThemeFile,
+    normalize_target_venue,
 )
 
 from .rbac import capabilities_for_user, has_capability, project_manager_project_ids_for_user
@@ -2547,6 +2549,16 @@ def admin_project_import_json(request, payload: ProjectBulkImportRequest):
         validated_projects.append((index, data))
 
     if errors:
+        audit(
+            request.user,
+            "project.import_json",
+            "Project",
+            "bulk",
+            after={"created_count": 0, "updated_count": 0, "total_count": len(raw_projects), "errors": errors[:200]},
+            status="failed",
+            error_code="validation_error",
+            error_message="Project import validation failed.",
+        )
         return fail("Project import validation failed.", status=422, code="validation_error", errors=errors)
 
     results = []
@@ -3929,7 +3941,7 @@ def restore_backup_projects(items):
                 "existing_foundation": item.get("existing_foundation") or "",
                 "team_requirements": item.get("team_requirements") or "",
                 "project_progress": item.get("project_progress") or "",
-                "target_venue": item.get("target_venue") or "",
+                "target_venue": normalize_target_venue(item.get("target_venue")),
                 "theme": theme,
                 "stage": item.get("stage") if item.get("stage") in ProjectStage.values else ProjectStage.DRAFT,
                 "started_at": backup_date(item.get("started_at"), "课题 started_at 不合法。"),
@@ -5286,13 +5298,16 @@ def validate_admin_project_payload(data, creating, current_project=None, allow_c
 
     data["team_requirements"] = str(data.get("team_requirements") or "").strip()
 
-    for field, limit, label in [
-        ("target_venue", 255, "目标期刊/会议"),
-    ]:
-        value = str(data.get(field) or "").strip()
-        if len(value) > limit:
-            return fail(f"{label} must be within {limit} characters.", status=422, code="validation_error")
-        data[field] = value
+    try:
+        data["target_venue"] = normalize_target_venue(data.get("target_venue", DEFAULT_TARGET_VENUE))
+    except ValueError as exc:
+        message = str(exc)
+        return fail(
+            message,
+            status=422,
+            code="validation_error",
+            errors={"target_venue": [message]},
+        )
     data["project_progress"] = str(data.get("project_progress") or "").strip()
 
     theme = data.get("theme")

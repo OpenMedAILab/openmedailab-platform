@@ -1403,6 +1403,88 @@ class ApiTests(TestCase):
             ).exists()
         )
 
+    def test_target_venue_defaults_custom_updates_payloads_and_validation(self):
+        admin = self.login_platform_admin()
+        base_payload = {
+            "theme": self.theme.slug,
+            "summary": "目标期刊默认值与自定义值验收。",
+            "problem_statement": "验证统一目标期刊语义。",
+            "clinical_endpoint": "接口值一致",
+            "existing_foundation": "已有自动化测试",
+        }
+
+        default_response = self.post_json(
+            "/api/admin/projects/",
+            {**base_payload, "title": "默认目标期刊课题"},
+        )
+        self.assertEqual(default_response.status_code, 201)
+        default_project = Project.objects.get(title="默认目标期刊课题")
+        self.assertEqual(default_project.target_venue, "医学3区")
+        self.assertEqual(default_response.json()["data"]["target_venue"], "医学3区")
+
+        blank_response = self.post_json(
+            "/api/admin/projects/",
+            {**base_payload, "title": "空白目标期刊课题", "target_venue": "  \t\n"},
+        )
+        self.assertEqual(blank_response.status_code, 201)
+        self.assertEqual(Project.objects.get(title="空白目标期刊课题").target_venue, "医学3区")
+
+        custom_response = self.post_json(
+            "/api/admin/projects/",
+            {**base_payload, "title": "自定义目标期刊课题", "target_venue": "  npj Digital Medicine  "},
+        )
+        self.assertEqual(custom_response.status_code, 201)
+        custom_project = Project.objects.get(title="自定义目标期刊课题")
+        self.assertEqual(custom_project.target_venue, "npj Digital Medicine")
+
+        preserve_response = self.patch_json(
+            f"/api/admin/projects/{custom_project.pk}/",
+            {"title": "自定义目标期刊课题（已编辑）"},
+        )
+        self.assertEqual(preserve_response.status_code, 200)
+        custom_project.refresh_from_db()
+        self.assertEqual(custom_project.target_venue, "npj Digital Medicine")
+
+        reset_response = self.patch_json(
+            f"/api/admin/projects/{custom_project.pk}/",
+            {"target_venue": ""},
+        )
+        self.assertEqual(reset_response.status_code, 200)
+        custom_project.refresh_from_db()
+        self.assertEqual(custom_project.target_venue, "医学3区")
+
+        invalid_response = self.patch_json(
+            f"/api/admin/projects/{custom_project.pk}/",
+            {"target_venue": "期" * 256},
+        )
+        self.assertEqual(invalid_response.status_code, 422)
+        invalid_payload = invalid_response.json()
+        self.assertEqual(invalid_payload["error"]["code"], "validation_error")
+        self.assertEqual(
+            invalid_payload["error"]["details"]["target_venue"],
+            invalid_payload["errors"]["target_venue"],
+        )
+        custom_project.refresh_from_db()
+        self.assertEqual(custom_project.target_venue, "医学3区")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=admin,
+                action="project.update",
+                target_id=str(custom_project.pk),
+                status="failed",
+                error_code="validation_error",
+            ).exists()
+        )
+
+        self.project.target_venue = "The Lancet Digital Health"
+        self.project.save(update_fields=["target_venue", "updated_at"])
+        public_response = self.client.get("/api/projects/?q=纵向病例&page_size=10")
+        admin_response = self.client.get("/api/admin/projects/?q=纵向病例&page_size=10")
+        self.assertEqual(public_response.status_code, 200)
+        self.assertEqual(admin_response.status_code, 200)
+        self.assertEqual(public_response.json()["data"]["results"][0]["target_venue"], "The Lancet Digital Health")
+        self.assertEqual(admin_response.json()["data"]["results"][0]["target_venue"], "The Lancet Digital Health")
+
     def test_auto_topic_id_retries_after_collision(self):
         with patch("projects.importing.next_topic_id", side_effect=[self.project.topic_id, self.project.topic_id + 1]):
             created = create_project(
@@ -1440,6 +1522,8 @@ class ApiTests(TestCase):
         self.assertEqual(created.created_by, owner)
         self.assertEqual(created.stage, ProjectStage.DRAFT)
         self.assertFalse(created.is_public)
+        self.assertEqual(created.target_venue, "医学3区")
+        self.assertEqual(create_response.json()["data"]["target_venue"], "医学3区")
         self.assertEqual(create_response.json()["data"]["created_by"]["uid"], owner.profile.uid)
         self.assertTrue(
             AuditLog.objects.filter(
@@ -1464,6 +1548,14 @@ class ApiTests(TestCase):
         self.assertEqual(other_list_response.json()["data"]["pagination"]["total_count"], 0)
 
         self.client.force_login(owner)
+        target_venue_response = self.patch_json(
+            f"/api/projects/{created.pk}/",
+            {"target_venue": "  Journal of Medical Internet Research  "},
+        )
+        self.assertEqual(target_venue_response.status_code, 200)
+        created.refresh_from_db()
+        self.assertEqual(created.target_venue, "Journal of Medical Internet Research")
+
         publish_response = self.patch_json(f"/api/projects/{created.pk}/", {"stage": "open_recruiting"})
         self.assertEqual(publish_response.status_code, 200)
         created.refresh_from_db()
@@ -1926,6 +2018,47 @@ class ApiTests(TestCase):
         self.assertEqual([item["project"]["topic_code"] for item in payload["results"]], ["T0003", "T0004"])
         self.assertEqual(Project.objects.get(topic_id=1).title, "纵向病例证据 RAG")
         self.assertEqual(Project.objects.get(topic_id=2).title, "已有第二个课题")
+
+    def test_admin_project_json_import_normalizes_target_venue_and_audits_validation_failure(self):
+        admin = self.login_platform_admin()
+        response = self.post_json(
+            "/api/admin/projects/import-json/",
+            {
+                "projects": [
+                    {"theme": "FFA", "title": "导入默认期刊", "summary": "省略期刊字段。"},
+                    {"theme": "FFA", "title": "导入空白期刊", "summary": "空白期刊字段。", "target_venue": "  \t"},
+                    {"theme": "FFA", "title": "导入自定义期刊", "summary": "自定义期刊字段。", "target_venue": "  JAMA Network Open  "},
+                ]
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Project.objects.get(title="导入默认期刊").target_venue, "医学3区")
+        self.assertEqual(Project.objects.get(title="导入空白期刊").target_venue, "医学3区")
+        self.assertEqual(Project.objects.get(title="导入自定义期刊").target_venue, "JAMA Network Open")
+
+        invalid_response = self.post_json(
+            "/api/admin/projects/import-json/",
+            {
+                "projects": [
+                    {"theme": "FFA", "title": "导入超长期刊", "summary": "应被拒绝。", "target_venue": "期" * 256}
+                ]
+            },
+        )
+        self.assertEqual(invalid_response.status_code, 422)
+        invalid_payload = invalid_response.json()
+        self.assertEqual(invalid_payload["error"]["code"], "validation_error")
+        self.assertEqual(invalid_payload["error"]["details"], invalid_payload["errors"])
+        self.assertFalse(Project.objects.filter(title="导入超长期刊").exists())
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=admin,
+                action="project.import_json",
+                target_id="bulk",
+                status="failed",
+                error_code="validation_error",
+            ).exists()
+        )
 
     def test_admin_project_json_import_returns_validation_error_for_database_failures(self):
         self.login_platform_admin()
@@ -2533,6 +2666,44 @@ class ApiTests(TestCase):
             self.assertEqual(public_document["doc_type"], "pdf")
             self.assertEqual(public_document["path"], document.path)
 
+    def test_import_project_bundle_normalizes_and_validates_target_venue(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "projects.json"
+            source.write_text(
+                json.dumps(
+                    {
+                        "projects": [
+                            {"id": "T0008", "theme": self.theme.slug, "title": "命令导入默认期刊", "summary": "默认期刊。"},
+                            {"id": "T0009", "theme": self.theme.slug, "title": "命令导入空白期刊", "summary": "空白期刊。", "target_venue": "  \n"},
+                            {"id": "T0010", "theme": self.theme.slug, "title": "命令导入自定义期刊", "summary": "自定义期刊。", "target_venue": "  BMJ Open  "},
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            call_command("import_project_bundle", "--projects", str(source), "--preserve-ids")
+
+            self.assertEqual(Project.objects.get(topic_id=8).target_venue, "医学3区")
+            self.assertEqual(Project.objects.get(topic_id=9).target_venue, "医学3区")
+            self.assertEqual(Project.objects.get(topic_id=10).target_venue, "BMJ Open")
+
+            source.write_text(
+                json.dumps(
+                    {
+                        "projects": [
+                            {"id": "T0011", "theme": self.theme.slug, "title": "命令导入超长期刊", "summary": "应失败。", "target_venue": "期" * 256}
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesMessage(ValueError, "目标期刊不能超过255个字符"):
+                call_command("import_project_bundle", "--projects", str(source), "--preserve-ids", "--dry-run")
+            self.assertFalse(Project.objects.filter(topic_id=11).exists())
+
     def test_import_project_bundle_discovers_json_and_matching_pdf_from_source_directory(self):
         with tempfile.TemporaryDirectory() as tmpdir, override_settings(MEDIA_ROOT=Path(tmpdir) / "media", MEDIA_URL="media/"):
             Project.objects.create(
@@ -2605,7 +2776,8 @@ class ApiTests(TestCase):
             self.project.stage = ProjectStage.ACTIVE
             self.project.started_at = date(2026, 7, 4)
             self.project.delivery_due_date = date(2026, 9, 4)
-            self.project.save(update_fields=["stage", "started_at", "delivery_due_date", "updated_at"])
+            self.project.target_venue = "The Lancet Digital Health"
+            self.project.save(update_fields=["stage", "started_at", "delivery_due_date", "target_venue", "updated_at"])
             ProjectDocument.objects.create(
                 project=self.project,
                 doc_type=ProjectDocument.DocumentType.PDF,
@@ -2655,6 +2827,7 @@ class ApiTests(TestCase):
                 self.assertEqual(manifest["counts"]["projects"], 1)
                 self.assertEqual(manifest["projects"][0]["started_at"], "2026-07-04")
                 self.assertEqual(manifest["projects"][0]["delivery_due_date"], "2026-09-04")
+                self.assertEqual(manifest["projects"][0]["target_venue"], "The Lancet Digital Health")
                 self.assertIn("files/project-documents/T0001/detail.pdf", archive.namelist())
                 self.assertIn("files/theme-datasets/antivegf/dataset.pdf", archive.namelist())
 
@@ -2686,6 +2859,7 @@ class ApiTests(TestCase):
             self.assertEqual(self.project.title, "纵向病例证据 RAG")
             self.assertEqual(self.project.started_at, date(2026, 7, 4))
             self.assertEqual(self.project.delivery_due_date, date(2026, 9, 4))
+            self.assertEqual(self.project.target_venue, "The Lancet Digital Health")
             self.assertEqual(list(self.project.tags.values_list("slug", flat=True)), ["rag"])
             self.assertEqual(self.project.documents.get().title, "课题完整方案")
             self.assertEqual(ThemeFile.objects.get(theme=self.theme).detail_pdf_title, "数据集说明 PDF")
@@ -2699,6 +2873,85 @@ class ApiTests(TestCase):
             self.assertGreater(AuditLog.objects.count(), audit_before)
             self.assertTrue(AuditLog.objects.filter(actor=admin, action="content_backup.export", status="success").exists())
             self.assertTrue(AuditLog.objects.filter(actor=admin, action="content_backup.restore", status="success").exists())
+
+    def test_content_backup_restore_defaults_customizes_and_validates_target_venue(self):
+        admin = self.login_platform_admin()
+
+        def backup_zip(projects):
+            manifest = {
+                "kind": "openmedailab-content-backup",
+                "version": 1,
+                "themes": [],
+                "tags": [],
+                "theme_files": [],
+                "projects": projects,
+                "project_documents": [],
+                "project_progress_entries": [],
+            }
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("openmedailab-backup.json", json.dumps(manifest, ensure_ascii=False))
+            return buffer.getvalue()
+
+        self.project.target_venue = "待恢复污染值"
+        self.project.save(update_fields=["target_venue", "updated_at"])
+        valid_projects = [
+            {
+                "topic_id": self.project.topic_id,
+                "title": self.project.title,
+                "summary": self.project.summary,
+                "theme_slug": self.theme.slug,
+                "stage": self.project.stage,
+                "is_public": True,
+                "tag_slugs": [self.tag.slug],
+            },
+            {
+                "topic_id": 12,
+                "title": "备份恢复自定义期刊",
+                "summary": "验证自定义期刊往返。",
+                "target_venue": "  Nature Medicine  ",
+                "theme_slug": self.theme.slug,
+                "stage": ProjectStage.DRAFT,
+                "is_public": False,
+                "tag_slugs": [],
+            },
+        ]
+        restore_response = self.client.post(
+            "/api/admin/content-backup/restore/",
+            {"file": SimpleUploadedFile("target-venue.zip", backup_zip(valid_projects), content_type="application/zip")},
+        )
+        self.assertEqual(restore_response.status_code, 200)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.target_venue, "医学3区")
+        self.assertEqual(Project.objects.get(topic_id=12).target_venue, "Nature Medicine")
+
+        invalid_projects = [
+            {
+                "topic_id": 13,
+                "title": "备份恢复超长期刊",
+                "summary": "应原子失败。",
+                "target_venue": "期" * 256,
+                "theme_slug": self.theme.slug,
+                "stage": ProjectStage.DRAFT,
+                "is_public": False,
+                "tag_slugs": [],
+            }
+        ]
+        invalid_response = self.client.post(
+            "/api/admin/content-backup/restore/",
+            {"file": SimpleUploadedFile("target-venue-invalid.zip", backup_zip(invalid_projects), content_type="application/zip")},
+        )
+        self.assertEqual(invalid_response.status_code, 422)
+        self.assertEqual(invalid_response.json()["error"]["code"], "validation_error")
+        self.assertFalse(Project.objects.filter(topic_id=13).exists())
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=admin,
+                action="content_backup.restore",
+                status="failed",
+                error_code="validation_error",
+            ).exists()
+        )
 
     def test_regular_user_cannot_manage_content(self):
         user = User.objects.create_user(username="normaluser", password="StrongPass12345")

@@ -6,6 +6,7 @@ import { latestRelease, releaseHistory, sectionEntries } from "./release.js";
 
 const PAGE_SIZE = 9;
 const ADMIN_PROJECT_PAGE_SIZE = 100;
+const DEFAULT_TARGET_VENUE = "医学3区";
 const WORKSPACE_TABS = new Set(["overview", "favorites", "interactions", "applications", "uploads", "profile"]);
 const ADMIN_TABS = new Set(["overview", "interactions", "contributions", "projects", "themes", "users", "system", "backup", "audit"]);
 const FOLLOWABLE_STAGE_VALUES = new Set(["open_recruiting", "team_building", "active"]);
@@ -6139,6 +6140,7 @@ const App = {
       canRecruitProject,
       projectSummaryText,
       projectCardTitle,
+      projectTargetVenue,
       projectCreatorContact,
       contactName,
       contactWechatText,
@@ -6622,9 +6624,12 @@ const App = {
                   </div>
                 </div>
                 <div class="project-card-body" data-testid="project-card-body">
-                  <h3>
-                    <a class="project-title-link" data-testid="project-title-link" :href="projectDetailHref(project)" @click.prevent="navigate('project', { id: project.id })">{{ projectCardTitle(project) }}</a>
-                  </h3>
+                  <div class="project-title-row" data-testid="project-title-row">
+                    <h3>
+                      <a class="project-title-link" data-testid="project-title-link" :href="projectDetailHref(project)" @click.prevent="navigate('project', { id: project.id })">{{ projectCardTitle(project) }}</a>
+                    </h3>
+                    <p class="project-target-venue" data-testid="project-target-venue">目标期刊：{{ projectTargetVenue(project) }}</p>
+                  </div>
                   <div class="project-card-compact-links" aria-label="课题快捷入口">
                     <a
                       class="ghost-button project-discussion-link"
@@ -7797,7 +7802,7 @@ const App = {
                       <span>状态</span>
                       <span>操作</span>
                     </div>
-                    <div class="admin-table-row" v-for="project in state.admin.projects" :key="project.id">
+                    <div class="admin-table-row" data-testid="admin-project-row" v-for="project in state.admin.projects" :key="project.id">
                       <span class="admin-select-cell">
                         <input
                           type="checkbox"
@@ -7807,8 +7812,7 @@ const App = {
                         />
                       </span>
                       <span>
-                        <strong>{{ project.title }}</strong>
-                        <small>{{ topicCode(project) }}</small>
+                        <strong class="admin-project-title" data-testid="admin-project-title">{{ projectCardTitle(project) }}</strong>
                       </span>
                       <span>{{ project.theme?.name || '未分类' }}</span>
                       <span>
@@ -7926,6 +7930,11 @@ const App = {
                       </div>
                       <label><span>Title（中文）</span><input v-model="state.admin.projectForm.title" type="text" /></label>
                       <label><span>Title（英文，选填）</span><input v-model="state.admin.projectForm.title_en" type="text" /></label>
+                      <label for="admin-project-target-venue">
+                        <span>目标期刊（选填）</span>
+                        <input id="admin-project-target-venue" v-model="state.admin.projectForm.target_venue" type="text" maxlength="255" aria-describedby="admin-project-target-venue-help" />
+                        <small id="admin-project-target-venue-help" class="field-hint">留空将使用医学3区。</small>
+                      </label>
                       <label><span>摘要</span><textarea v-model="state.admin.projectForm.summary" placeholder="用一段话概括课题要解决的问题、核心方法和预期价值"></textarea></label>
                       <div class="form-grid">
                         <label><span>科学问题（选填，250字以内）</span><textarea v-model="state.admin.projectForm.problem_statement" maxlength="250"></textarea></label>
@@ -8668,6 +8677,11 @@ const App = {
               </div>
               <label><span>Title（中文）</span><input v-model="state.myProjectForm.title" type="text" /></label>
               <label><span>Title（英文，选填）</span><input v-model="state.myProjectForm.title_en" type="text" /></label>
+              <label for="user-project-target-venue">
+                <span>目标期刊（选填）</span>
+                <input id="user-project-target-venue" v-model="state.myProjectForm.target_venue" type="text" maxlength="255" aria-describedby="user-project-target-venue-help" />
+                <small id="user-project-target-venue-help" class="field-hint">留空将使用医学3区。</small>
+              </label>
               <label><span>摘要</span><textarea v-model="state.myProjectForm.summary" placeholder="用一段话概括课题要解决的问题、核心方法和预期价值"></textarea></label>
               <div class="form-grid">
                 <label><span>科学问题（选填，250字以内）</span><textarea v-model="state.myProjectForm.problem_statement" maxlength="250"></textarea></label>
@@ -9036,6 +9050,7 @@ function emptyProjectForm() {
     theme: "",
     title: "",
     title_en: "",
+    target_venue: DEFAULT_TARGET_VENUE,
     summary: "",
     problem_statement: "",
     clinical_endpoint: "",
@@ -9078,6 +9093,7 @@ function projectToForm(project) {
     theme: project.theme?.slug || project.theme?.name || "",
     title: project.title || "",
     title_en: project.title_en || "",
+    target_venue: String(project.target_venue || "").trim() || DEFAULT_TARGET_VENUE,
     summary: project.summary || "",
     problem_statement: project.problem_statement || "",
     clinical_endpoint: project.clinical_endpoint || "",
@@ -9097,6 +9113,7 @@ function projectFormPayload(form) {
     theme: form.theme,
     title: form.title.trim(),
     title_en: form.title_en.trim(),
+    target_venue: String(form.target_venue || "").trim(),
     summary: form.summary.trim(),
     problem_statement: form.problem_statement,
     clinical_endpoint: form.clinical_endpoint,
@@ -9224,6 +9241,10 @@ function topicCode(projectOrValue) {
 function projectCardTitle(project) {
   const title = String(project?.title || "未命名课题").trim() || "未命名课题";
   return `${topicCode(project)}: ${title}`;
+}
+
+function projectTargetVenue(project) {
+  return String(project?.target_venue || "").trim() || DEFAULT_TARGET_VENUE;
 }
 
 function shortText(text, max = 100) {
